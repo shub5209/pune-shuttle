@@ -3,7 +3,60 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>Pune Shuttle — Live Route & ETA Tracker</title>
+  <title>Pune Shuttle — Live Bus Tracker (Ambedkar Chowk, Rajaram Bridge, Swargate)</title>
+  <meta
+    name="description"
+    content="Track the live Pune Shuttle bus location and real-time arrival ETAs across Ambedkar Chowk, Rajaram Bridge, and Swargate on an interactive road map."
+  />
+  <meta
+    name="keywords"
+    content="Pune shuttle, Pune live bus tracker, Ambedkar Chowk bus, Rajaram Bridge shuttle, Swargate shuttle tracker, live bus ETA Pune"
+  />
+  <meta name="robots" content="index, follow" />
+  <meta name="theme-color" content="#312e81" />
+  <link rel="canonical" href="https://pune-shuttle-tracker.onrender.com/" />
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23ea580c'/%3E%3Cpath d='M8 10h16v10H8zM9 20v3m14-3v3M8 15h16' stroke='%23fff' stroke-width='2' fill='none' stroke-linecap='round'/%3E%3C/svg%3E"
+  />
+
+  <!-- Open Graph / WhatsApp Preview -->
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Pune Shuttle" />
+  <meta property="og:locale" content="en_IN" />
+  <meta property="og:url" content="https://pune-shuttle-tracker.onrender.com/" />
+  <meta property="og:title" content="Pune Shuttle — Live Bus & ETA Tracker" />
+  <meta
+    property="og:description"
+    content="Watch the live Pune Shuttle location across Ambedkar Chowk, Rajaram Bridge, and Swargate with real-time road ETAs."
+  />
+
+  <!-- Twitter Card -->
+  <meta name="twitter:card" content="summary" />
+  <meta name="twitter:title" content="Pune Shuttle — Live Bus & ETA Tracker" />
+  <meta
+    name="twitter:description"
+    content="Live shuttle bus location and stop-by-stop arrival ETAs for Ambedkar Chowk, Rajaram Bridge, and Swargate in Pune."
+  />
+
+  <!-- Structured Data (JSON-LD) -->
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "WebApplication",
+      "name": "Pune Shuttle Live Tracker",
+      "url": "https://pune-shuttle-tracker.onrender.com/",
+      "applicationCategory": "TravelApplication",
+      "operatingSystem": "Web, Android, iOS",
+      "description": "Real-time Pune Shuttle bus location and arrival ETA tracker covering Ambedkar Chowk, Rajaram Bridge, and Swargate.",
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "INR"
+      }
+    }
+  </script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
@@ -19,7 +72,7 @@
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <div class="app-shell">
+  <div class="app-shell is-loading" id="appShell">
     <!-- Top Bar with ONLY 2 Primary Actions -->
     <header class="topbar">
       <div class="brand">
@@ -37,9 +90,9 @@
         <div>
           <div class="brand-title-row">
             <h1>Pune Shuttle</h1>
-            <span id="liveBadge" class="pill pill-demo">
+            <span id="liveBadge" class="pill pill-offline">
               <span class="pill-dot"></span>
-              <span id="liveBadgeText">Waiting GPS</span>
+              <span id="liveBadgeText">Offline</span>
             </span>
           </div>
           <p>Ambedkar Chowk • Rajaram Bridge • Swargate</p>
@@ -70,6 +123,14 @@
       <!-- Real Road Map Stage -->
       <section class="map-stage" aria-label="Pune Shuttle Live Road Map">
         <div id="map"></div>
+
+        <!-- Smooth Skeleton Loader Overlay (hidden once route & status load) -->
+        <div id="mapSkeleton" class="map-skeleton" aria-hidden="true">
+          <div class="skel-pill">
+            <span class="skel-spinner"></span>
+            Loading Pune shuttle map…
+          </div>
+        </div>
 
         <div class="map-top-left">
           <span class="glass-chip dir-chip" id="directionChip">→ Swargate</span>
@@ -152,7 +213,11 @@
             <span class="card-title">Route Timeline &amp; ETAs</span>
             <span style="font-size: 0.72rem; color: var(--muted); font-weight: 600;" id="timelineDirLabel">Eastbound</span>
           </div>
-          <div class="timeline" id="routeTimeline"></div>
+          <div class="timeline" id="routeTimeline">
+            <div class="skel-row"><span class="skel-circle"></span><div class="skel-lines"><div class="skel-bar w-60"></div><div class="skel-bar w-85"></div></div><div class="skel-bar w-40"></div></div>
+            <div class="skel-row"><span class="skel-circle"></span><div class="skel-lines"><div class="skel-bar w-55"></div><div class="skel-bar w-80"></div></div><div class="skel-bar w-40"></div></div>
+            <div class="skel-row"><span class="skel-circle"></span><div class="skel-lines"><div class="skel-bar w-45"></div><div class="skel-bar w-75"></div></div><div class="skel-bar w-40"></div></div>
+          </div>
         </section>
 
         <!-- Clean Companion Info Note -->
