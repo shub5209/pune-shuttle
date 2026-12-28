@@ -77,6 +77,16 @@
           <button id="stopBusShareBtn" class="map-btn" type="button" style="display:none; background:#dc2626; color:#fff; border-color:#dc2626;">Stop Bus GPS</button>
         </div>
 
+        <!-- Floating button shown automatically whenever the live bus is outside the visible map -->
+        <button id="locateBusOffscreenBtn" class="locate-bus-banner" type="button" hidden>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M12 2v3" /><path d="M12 19v3" />
+            <path d="M2 12h3" /><path d="M19 12h3" />
+          </svg>
+          <span id="locateBusOffscreenText">Bus is off-screen — Show Live Location</span>
+        </button>
+
         <!-- Floating Live Bus HUD -->
         <div class="bus-hud">
           <div class="hud-left">
