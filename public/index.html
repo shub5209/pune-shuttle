@@ -33,7 +33,7 @@
             <h1>Pune Shuttle</h1>
             <span id="liveBadge" class="pill pill-demo">
               <span class="pill-dot"></span>
-              <span id="liveBadgeText">Demo GPS</span>
+              <span id="liveBadgeText">Waiting GPS</span>
             </span>
           </div>
           <p>Ambedkar Chowk • Rajaram Bridge • Swargate</p>
@@ -71,8 +71,10 @@
         </div>
 
         <div class="map-top-right">
+          <button id="followBusBtn" class="map-btn" type="button">Follow Bus</button>
           <button id="toggleLockBtn" class="map-btn" type="button">Map Locked</button>
-          <button id="fitRouteBtn" class="map-btn" type="button">Fit Route</button>
+          <button id="fitRouteBtn" class="map-btn" type="button">Pune Route</button>
+          <button id="stopBusShareBtn" class="map-btn" type="button" style="display:none; background:#dc2626; color:#fff; border-color:#dc2626;">Stop Bus GPS</button>
         </div>
 
         <!-- Floating Live Bus HUD -->
@@ -139,7 +141,7 @@
 
         <!-- Clean Companion Info Note -->
         <div class="info-note">
-          <strong>Live Bus Feed:</strong> Currently using <strong>Mock Live GPS</strong> moving along the official Pune road path. Once the daily companion inside the bus shares live location via WhatsApp or GPS, the map switches automatically to real tracking.
+          <strong>Live Bus Feed:</strong> Works on <strong>Android &amp; iOS</strong>. Tap <strong>Share Location → I'm on the Bus</strong> right here on the website, or run <strong>Traccar Client</strong> (locked screen) to stream the real bus location anywhere.
         </div>
       </aside>
     </main>
