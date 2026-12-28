@@ -41,6 +41,10 @@ const TRACCAR_POLL_MS = Number(process.env.TRACCAR_POLL_MS) || 5000;
 const USE_MOCK_GPS = process.env.MOCK_GPS === "true";
 const MOCK_TICK_MS = 1800;
 const AVG_SPEED_KMH = Number(process.env.AVG_SPEED_KMH) || DEFAULT_CITY_SPEED_KMH;
+// Driver privacy: if no GPS update arrives for this long (default 3 min),
+// automatically mark the bus Offline and hide its live pin so the driver's
+// location is never exposed when tracking stops or on non-working days.
+const OFFLINE_TIMEOUT_MS = Number(process.env.OFFLINE_TIMEOUT_MS) || 3 * 60 * 1000;
 
 const DATA_DIR = path.join(__dirname, "data");
 const STOPS_FILE = path.join(DATA_DIR, "stops.json");
@@ -190,8 +194,14 @@ function buildStatePayload({
   let status = describeBusStatus(routeIndex, dir, stopEtas, stops);
   if (waitingForGps) {
     status = {
-      headline: "Waiting for live bus location",
-      detail: "Share Location (I'm on the Bus) or start Traccar Client",
+      headline: "Bus is not live right now",
+      detail: "Live location appears automatically when the shuttle starts",
+      destination: stops[stops.length - 1]?.name || "Swargate"
+    };
+  } else if (source === "offline") {
+    status = {
+      headline: "Shuttle Offline",
+      detail: "Driver stopped sharing or exited the tracking app",
       destination: stops[stops.length - 1]?.name || "Swargate"
     };
   } else if (routeCheck > 2) {
@@ -218,6 +228,7 @@ function buildStatePayload({
       sharedBy,
       isMock: Boolean(isMock),
       waitingForGps: Boolean(waitingForGps),
+      isOffline: Boolean(waitingForGps || source === "offline"),
       offRouteKm: Number(routeCheck.toFixed(2)),
       headline: status.headline,
       detail: status.detail,
@@ -397,12 +408,96 @@ app.get("/api/location", (_req, res) => {
   res.json(state);
 });
 
-// Compute ETA from current bus position to ANY rider's location (lat, lng)
+// Driver privacy helper: immediately hide the bus location for all viewers
+function markBusOffline(reason = "Driver stopped sharing live location") {
+  mockActive = false;
+  lastResolvedPlace = null;
+  state = {
+    current: {
+      lat: routeCoords[0]?.[0] ?? 18.489,
+      lng: routeCoords[0]?.[1] ?? 73.822,
+      routeIndex: 0,
+      direction: "forward",
+      bearing: 0,
+      speedKmh: 0,
+      batteryPct: null,
+      deviceId: null,
+      source: "offline",
+      sharedBy: "Offline",
+      isMock: false,
+      waitingForGps: true,
+      isOffline: true,
+      offRouteKm: 0,
+      headline: "Shuttle Offline",
+      detail: reason,
+      destination: stops[stops.length - 1]?.name || "Swargate",
+      nearestStop: null,
+      updatedAt: new Date().toISOString()
+    },
+    stopEtas: [],
+    history: []
+  };
+  try {
+    if (fs.existsSync(STATE_FILE)) fs.unlinkSync(STATE_FILE);
+  } catch {}
+  broadcastState();
+}
+
+// Auto-offline watchdog: runs every 15s and hides the bus if the driver
+// exited OwnTracks / Traccar Client or stopped sending updates for > 3 min.
+setInterval(() => {
+  if (mockActive || state.current.waitingForGps || state.current.isOffline) return;
+  const ageMs = Date.now() - new Date(state.current.updatedAt).getTime();
+  if (ageMs > OFFLINE_TIMEOUT_MS) {
+    console.log(`Bus auto-marked offline after ${Math.round(ageMs / 1000)}s without GPS.`);
+    markBusOffline("No signal from bus — location hidden for privacy");
+  }
+}, 15000);
+
+// Compute ETA from current bus position to ANY rider's location or checked stop
 app.get("/api/eta", (req, res) => {
   const lat = Number(req.query.lat);
   const lng = Number(req.query.lng);
   if (!isValidCoord(lat, lng)) {
     return res.status(400).json({ error: "Valid lat and lng query params required." });
+  }
+
+  // Never falsely report "Arriving now" when the bus is offline or waiting for GPS
+  if (state.current.waitingForGps || state.current.isOffline) {
+    return res.json({
+      busOffline: true,
+      etaMin: null,
+      roadDistanceKm: null,
+      viaTurnaround: false,
+      rider: { lat, lng, nearestStop: findNearestStop(lat, lng, stops) },
+      bus: { headline: state.current.headline, detail: state.current.detail }
+    });
+  }
+
+  // If the bus is actually off the Pune corridor (e.g. in another city),
+  // compute real straight/road distance from bus to target — NEVER snap to Ambedkar Chowk!
+  const { haversineKm } = require("./lib/locationParser");
+  const isOffRoute = !state.current.isMock && (state.current.offRouteKm || 0) > 2;
+  if (isOffRoute) {
+    const directKm = Number(
+      haversineKm(state.current.lat, state.current.lng, lat, lng).toFixed(2)
+    );
+    const etaMin = directKm <= 0.15 ? 0 : Math.max(1, Math.round((directKm / AVG_SPEED_KMH) * 60));
+    return res.json({
+      busOffline: false,
+      offRoute: true,
+      rider: { lat, lng, nearestStop: findNearestStop(lat, lng, stops) },
+      bus: {
+        lat: state.current.lat,
+        lng: state.current.lng,
+        headline: state.current.headline,
+        direction: state.current.direction,
+        destination: state.current.destination
+      },
+      etaMin,
+      roadDistanceKm: directKm,
+      viaTurnaround: false
+    });
   }
 
   const { index: riderIdx, offRouteKm } = findNearestRouteIndex(lat, lng, routeCoords);
@@ -413,11 +508,14 @@ app.get("/api/eta", (req, res) => {
     cumDist
   );
   const roadKm = Number(Math.max(0, km).toFixed(2));
-  const busToRouteMin = (roadKm / AVG_SPEED_KMH) * 60;
-  const etaMin = roadKm <= 0.12 ? 0 : Math.max(1, Math.round(busToRouteMin));
+  const actualDirectKm = haversineKm(state.current.lat, state.current.lng, lat, lng);
+  const isActuallyAtSpot = actualDirectKm <= 0.15 && roadKm <= 0.18;
+  const etaMin = isActuallyAtSpot ? 0 : Math.max(1, Math.round((roadKm / AVG_SPEED_KMH) * 60));
   const nearestStop = findNearestStop(lat, lng, stops);
 
   return res.json({
+    busOffline: false,
+    offRoute: false,
     rider: { lat, lng, nearestRouteIndex: riderIdx, offRouteKm, nearestStop },
     bus: {
       lat: state.current.lat,
@@ -430,6 +528,12 @@ app.get("/api/eta", (req, res) => {
     roadDistanceKm: roadKm,
     viaTurnaround
   });
+});
+
+// Explicit stop endpoint: driver taps "Stop Bus GPS" -> hides bus for all viewers immediately
+app.post("/api/location/stop", (_req, res) => {
+  markBusOffline("Driver ended live bus sharing");
+  res.json({ ok: true, offline: true });
 });
 
 // Real-time SSE stream for watchers
