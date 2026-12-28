@@ -311,6 +311,17 @@ async function refreshRiderEta() {
       return;
     }
 
+    if (data.riderOutsideRoute) {
+      const stopName = data.rider?.nearestStop?.name || "the Pune route";
+      riderEtaBig.textContent = "Outside Route";
+      riderEtaBig.className = "eta-big";
+      riderEtaBig.style.color = "#fbbf24";
+      riderDistText.textContent = `${Math.round(data.roadDistanceKm)} km away`;
+      riderEtaDesc.innerHTML =
+        `You are currently outside the Pune shuttle corridor (nearest stop: <strong>${stopName}</strong>). Tap any stop below to check its ETA.`;
+      return;
+    }
+
     riderEtaBig.style.color = "";
     if (data.etaMin === 0) {
       riderEtaBig.textContent = "Arriving now";
