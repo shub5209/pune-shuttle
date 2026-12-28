@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: pune-shuttle-tracker
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: META_VERIFY_TOKEN
+        value: pune-shuttle-verify
+      - key: TRACCAR_INGEST_URL
+        value: http://demo.traccar.org:5055
+      - key: TRACCAR_API_URL
+        value: http://demo.traccar.org
+      - key: TRACCAR_DEVICE_ID
+        value: "96917609"
