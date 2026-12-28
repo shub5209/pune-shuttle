@@ -524,7 +524,7 @@ app.get("/api/traccar", handleTraccarUpdate);
 app.post("/api/traccar", handleTraccarUpdate);
 app.post("/", handleTraccarUpdate);
 
-// Debug endpoint: inspect last 10 Traccar requests received by the server
+// Debug endpoint: inspect last 10 Traccar / OwnTracks requests received by the server
 app.get("/api/traccar/debug", (_req, res) => {
   res.json({
     expectedDeviceId: TRACCAR_DEVICE_ID || null,
@@ -532,6 +532,74 @@ app.get("/api/traccar/debug", (_req, res) => {
     count: recentTraccarLogs.length,
     recent: recentTraccarLogs
   });
+});
+
+// ---------- OwnTracks HTTP Mode Endpoint (Android & iOS, Locked Screen) ----------
+// In OwnTracks app:
+//   Mode: HTTP
+//   URL:  https://pune-shuttle-tracker.onrender.com/api/owntracks
+//   (No username/password required unless you add auth later)
+app.post("/api/owntracks", (req, res) => {
+  const body = req.body && typeof req.body === "object" ? req.body : {};
+  const msgType = body._type || "";
+
+  if (msgType !== "location") {
+    // OwnTracks expects HTTP 200 with JSON array [] for non-location events
+    return res.status(200).json([]);
+  }
+
+  const lat = Number(body.lat);
+  const lng = Number(body.lon);
+  const speedKmh =
+    typeof body.vel === "number" && Number.isFinite(body.vel) && body.vel >= 0
+      ? body.vel // OwnTracks vel is already in km/h
+      : null;
+  const bearing =
+    typeof body.cog === "number" && Number.isFinite(body.cog) && body.cog >= 0
+      ? body.cog
+      : null;
+  const batteryPct =
+    typeof body.batt === "number" && Number.isFinite(body.batt)
+      ? body.batt
+      : null;
+  const trackerId = String(body.tid || body.topic || "OT").trim();
+
+  if (!isValidCoord(lat, lng)) {
+    logTraccarHit({
+      method: "POST",
+      path: "/api/owntracks",
+      deviceId: trackerId,
+      keys: Object.keys(body),
+      validCoord: false,
+      result: "400_invalid_coord"
+    });
+    return res.status(400).json([]);
+  }
+
+  updateRealBusLocation({
+    lat,
+    lng,
+    speedKmh,
+    bearing,
+    batteryPct,
+    deviceId: trackerId,
+    source: "owntracks",
+    sharedBy: `OwnTracks (${trackerId})`
+  });
+
+  logTraccarHit({
+    method: "POST",
+    path: "/api/owntracks",
+    deviceId: trackerId,
+    keys: Object.keys(body),
+    validCoord: true,
+    result: "200_ok",
+    lat: Number(lat.toFixed(5)),
+    lng: Number(lng.toFixed(5))
+  });
+
+  // OwnTracks HTTP mode expects HTTP 200 with JSON array []
+  return res.status(200).json([]);
 });
 
 // Public config info (never exposes credentials)
