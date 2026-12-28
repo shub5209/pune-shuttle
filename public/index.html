@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pune Shuttle — Live Route & ETA Tracker</title>
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+    crossorigin=""
+  />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Bar with ONLY 2 Primary Actions -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M8 6v6" />
+            <path d="M15 6v6" />
+            <path d="M2 12h19.6" />
+            <path d="M18 18h3s.5-1.7.8-2.8c.1-.4.2-.8.2-1.2 0-.4-.1-.8-.2-1.2l-1.4-5C20.1 6.8 19.1 6 18 6H4a2 2 0 0 0-2 2v10h3" />
+            <circle cx="7" cy="18" r="2" />
+            <path d="M9 18h5" />
+            <circle cx="16" cy="18" r="2" />
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title-row">
+            <h1>Pune Shuttle</h1>
+            <span id="liveBadge" class="pill pill-demo">
+              <span class="pill-dot"></span>
+              <span id="liveBadgeText">Demo GPS</span>
+            </span>
+          </div>
+          <p>Ambedkar Chowk • Rajaram Bridge • Swargate</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="shareLocationBtn" class="btn btn-location" type="button">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M12 2v3" /><path d="M12 19v3" />
+            <path d="M2 12h3" /><path d="M19 12h3" />
+          </svg>
+          Share Location
+        </button>
+
+        <button id="shareWhatsappBtn" class="btn btn-whatsapp" type="button">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
+          </svg>
+          Share on WhatsApp
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Split Layout -->
+    <main class="layout">
+      <!-- Real Road Map Stage -->
+      <section class="map-stage" aria-label="Pune Shuttle Live Road Map">
+        <div id="map"></div>
+
+        <div class="map-top-left">
+          <span class="glass-chip dir-chip" id="directionChip">→ Swargate</span>
+          <span class="glass-chip" id="routeDistChip">Official Road • 6.45 km</span>
+        </div>
+
+        <div class="map-top-right">
+          <button id="toggleLockBtn" class="map-btn" type="button">Map Locked</button>
+          <button id="fitRouteBtn" class="map-btn" type="button">Fit Route</button>
+        </div>
+
+        <!-- Floating Live Bus HUD -->
+        <div class="bus-hud">
+          <div class="hud-left">
+            <div class="hud-bus-badge" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M8 6v6" /><path d="M15 6v6" /><path d="M2 12h19.6" />
+                <path d="M18 18h3s.5-1.7.8-2.8c.1-.4.2-.8.2-1.2 0-.4-.1-.8-.2-1.2l-1.4-5C20.1 6.8 19.1 6 18 6H4a2 2 0 0 0-2 2v10h3" />
+                <circle cx="7" cy="18" r="2" /><path d="M9 18h5" /><circle cx="16" cy="18" r="2" />
+              </svg>
+            </div>
+            <div style="min-width: 0;">
+              <div class="hud-title" id="hudHeadline">Tracking shuttle...</div>
+              <div class="hud-sub" id="hudDetail">Connecting to live road feed</div>
+            </div>
+          </div>
+
+          <div class="hud-stats">
+            <div class="hud-stat">
+              <div class="hud-stat-val orange" id="hudNextEta">—</div>
+              <div class="hud-stat-label">Next Stop ETA</div>
+            </div>
+            <div class="hud-stat">
+              <div class="hud-stat-val" id="hudSpeed">18 km/h</div>
+              <div class="hud-stat-label">Avg Speed</div>
+            </div>
+            <div class="hud-stat">
+              <div class="hud-stat-val" id="hudUpdated">—</div>
+              <div class="hud-stat-label">Updated</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Side Panel: Your ETA + Stop Timeline -->
+      <aside class="panel">
+        <!-- Waiting Rider Personal ETA Card -->
+        <section class="card eta-card">
+          <div class="card-header" style="margin-bottom: 8px;">
+            <span class="card-title">Arrival at Your Location</span>
+            <span id="riderModeTag" class="pill" style="background: rgba(255,255,255,0.12); color: #cbd5e1;">Not Set</span>
+          </div>
+
+          <div class="eta-hero">
+            <div class="eta-big" id="riderEtaBig">— min</div>
+            <div class="eta-dist" id="riderDistText"></div>
+          </div>
+          <div class="eta-desc" id="riderEtaDesc">
+            Tap <strong>Share Location</strong> above to see your blue pin on the map and exact minutes until the bus reaches you — or pick a waiting stop below:
+          </div>
+
+          <div class="eta-pick-row" id="waitingStopChips"></div>
+        </section>
+
+        <!-- Vertical Route Timeline with ETAs -->
+        <section class="card">
+          <div class="card-header">
+            <span class="card-title">Route Timeline &amp; ETAs</span>
+            <span style="font-size: 0.72rem; color: var(--muted); font-weight: 600;" id="timelineDirLabel">Eastbound</span>
+          </div>
+          <div class="timeline" id="routeTimeline"></div>
+        </section>
+
+        <!-- Clean Companion Info Note -->
+        <div class="info-note">
+          <strong>Live Bus Feed:</strong> Currently using <strong>Mock Live GPS</strong> moving along the official Pune road path. Once the daily companion inside the bus shares live location via WhatsApp or GPS, the map switches automatically to real tracking.
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Share Location Choice Modal -->
+  <div id="locationModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal">
+      <h2 id="modalTitle">Share Location</h2>
+      <p class="modal-sub">Choose whether you are waiting for the bus or sitting inside the bus today:</p>
+
+      <button id="optMyLocation" class="option-tile" type="button">
+        <div class="tile-icon you-bg" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" />
+            <circle cx="12" cy="10" r="3" />
+          </svg>
+        </div>
+        <div>
+          <div class="tile-title">My Current / Live Location</div>
+          <div class="tile-desc">Show my blue pin and calculate how many minutes until the bus reaches me</div>
+        </div>
+      </button>
+
+      <button id="optBusLocation" class="option-tile bus-tile" type="button">
+        <div class="tile-icon bus-bg" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M8 6v6" /><path d="M15 6v6" /><path d="M2 12h19.6" />
+            <path d="M18 18h3s.5-1.7.8-2.8c.1-.4.2-.8.2-1.2 0-.4-.1-.8-.2-1.2l-1.4-5C20.1 6.8 19.1 6 18 6H4a2 2 0 0 0-2 2v10h3" />
+            <circle cx="7" cy="18" r="2" /><path d="M9 18h5" /><circle cx="16" cy="18" r="2" />
+          </svg>
+        </div>
+        <div>
+          <div class="tile-title">I'm on the Bus (Share Live Bus GPS)</div>
+          <div class="tile-desc">Stream my phone GPS so everyone watching tracks the actual bus live</div>
+        </div>
+      </button>
+
+      <button id="closeModalBtn" class="btn modal-close" type="button">Cancel</button>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+    crossorigin=""
+  ></script>
+  <script src="/app.js"></script>
+</body>
+</html>
