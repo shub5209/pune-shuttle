@@ -224,6 +224,151 @@ body {
   z-index: 1;
 }
 
+/* Smooth Shimmer Skeleton Loader */
+.map-skeleton {
+  position: absolute;
+  inset: 0;
+  z-index: 800;
+  background: linear-gradient(110deg, #e2e8f0 25%, #f1f5f9 45%, #e2e8f0 65%);
+  background-size: 200% 100%;
+  animation: shimmer 1.4s ease-in-out infinite;
+  display: grid;
+  place-items: center;
+  transition: opacity 0.35s ease, visibility 0.35s ease;
+}
+
+.map-skeleton.hidden {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.skel-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  background: rgba(255, 255, 255, 0.92);
+  color: var(--text);
+  padding: 10px 18px;
+  border-radius: 999px;
+  font-size: 0.84rem;
+  font-weight: 700;
+  box-shadow: var(--shadow-md);
+}
+
+.skel-spinner {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2.5px solid #cbd5e1;
+  border-top-color: var(--route);
+  animation: spin 0.75s linear infinite;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+.skel-row {
+  display: grid;
+  grid-template-columns: 30px 1fr 48px;
+  gap: 10px;
+  align-items: center;
+  padding: 12px 0;
+}
+
+.skel-circle {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: linear-gradient(110deg, #e2e8f0 25%, #f1f5f9 45%, #e2e8f0 65%);
+  background-size: 200% 100%;
+  animation: shimmer 1.4s ease-in-out infinite;
+}
+
+.skel-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.skel-bar {
+  height: 11px;
+  border-radius: 6px;
+  background: linear-gradient(110deg, #e2e8f0 25%, #f1f5f9 45%, #e2e8f0 65%);
+  background-size: 200% 100%;
+  animation: shimmer 1.4s ease-in-out infinite;
+}
+
+.skel-bar.w-40 { width: 40px; justify-self: end; }
+.skel-bar.w-45 { width: 45%; }
+.skel-bar.w-55 { width: 55%; }
+.skel-bar.w-60 { width: 60%; }
+.skel-bar.w-75 { width: 75%; height: 9px; }
+.skel-bar.w-80 { width: 80%; height: 9px; }
+.skel-bar.w-85 { width: 85%; height: 9px; }
+
+/* Full-component skeleton states while appShell has .is-loading */
+.app-shell.is-loading #liveBadge,
+.app-shell.is-loading #directionChip,
+.app-shell.is-loading #routeDistChip {
+  color: transparent !important;
+  pointer-events: none;
+  background: linear-gradient(110deg, #e2e8f0 25%, #f1f5f9 45%, #e2e8f0 65%) !important;
+  background-size: 200% 100% !important;
+  border-color: transparent !important;
+  animation: shimmer 1.4s ease-in-out infinite;
+}
+
+.app-shell.is-loading #liveBadge .pill-dot {
+  visibility: hidden;
+}
+
+.app-shell.is-loading #hudHeadline,
+.app-shell.is-loading #hudDetail,
+.app-shell.is-loading #hudNextEta,
+.app-shell.is-loading #hudSpeed,
+.app-shell.is-loading #hudUpdated,
+.app-shell.is-loading #riderModeTag,
+.app-shell.is-loading #riderEtaBig,
+.app-shell.is-loading #riderDistText,
+.app-shell.is-loading #riderEtaDesc {
+  color: transparent !important;
+  border-radius: 6px;
+  background: linear-gradient(110deg, rgba(255, 255, 255, 0.12) 25%, rgba(255, 255, 255, 0.24) 45%, rgba(255, 255, 255, 0.12) 65%) !important;
+  background-size: 200% 100% !important;
+  animation: shimmer 1.4s ease-in-out infinite;
+  user-select: none;
+}
+
+.app-shell.is-loading #riderEtaDesc strong {
+  color: transparent !important;
+}
+
+.app-shell.is-loading #riderEtaBig {
+  min-width: 120px;
+}
+
+.app-shell.is-loading #hudHeadline {
+  min-width: 150px;
+}
+
+.app-shell.is-loading #waitingStopChips::before {
+  content: "";
+  display: block;
+  width: 100%;
+  height: 28px;
+  border-radius: 999px;
+  background: linear-gradient(110deg, rgba(255, 255, 255, 0.1) 25%, rgba(255, 255, 255, 0.22) 45%, rgba(255, 255, 255, 0.1) 65%);
+  background-size: 200% 100%;
+  animation: shimmer 1.4s ease-in-out infinite;
+}
+
 /* Subtle clean map tint for crisp modern look */
 .leaflet-tile-pane {
   filter: saturate(0.92) contrast(1.03);
