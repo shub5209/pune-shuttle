@@ -47,6 +47,8 @@ const toggleLockBtn = document.getElementById("toggleLockBtn");
 const fitRouteBtn = document.getElementById("fitRouteBtn");
 const followBusBtn = document.getElementById("followBusBtn");
 const stopBusShareBtn = document.getElementById("stopBusShareBtn");
+const locateBusOffscreenBtn = document.getElementById("locateBusOffscreenBtn");
+const locateBusOffscreenText = document.getElementById("locateBusOffscreenText");
 
 const hudHeadline = document.getElementById("hudHeadline");
 const hudDetail = document.getElementById("hudDetail");
@@ -213,6 +215,8 @@ function initMap(routePayload) {
 
   renderWaitingChips();
   applyMapLock(true);
+
+  map.on("moveend zoomend", updateOffscreenBusButton);
 }
 
 function renderWaitingChips() {
@@ -347,10 +351,27 @@ function renderTimeline(stopEtas, current) {
   });
 }
 
+function updateOffscreenBusButton() {
+  if (!map || !latestState?.current || latestState.current.waitingForGps) {
+    locateBusOffscreenBtn.hidden = true;
+    return;
+  }
+  const { lat, lng, offRouteKm } = latestState.current;
+  const visible = map.getBounds().pad(-0.08).contains([lat, lng]);
+  if (visible) {
+    locateBusOffscreenBtn.hidden = true;
+  } else {
+    const extra = offRouteKm && offRouteKm > 2 ? ` (${offRouteKm} km away)` : "";
+    locateBusOffscreenText.textContent = `Bus is off-screen${extra} — Locate Bus`;
+    locateBusOffscreenBtn.hidden = false;
+  }
+}
+
 function focusOnBus(lat, lng, zoom = 15) {
   if (!map) return;
   if (mapLocked) applyMapLock(false);
   map.setView([lat, lng], Math.max(map.getZoom(), zoom), { animate: true });
+  setTimeout(updateOffscreenBusButton, 350);
 }
 
 function applyState(state) {
@@ -426,6 +447,7 @@ function applyState(state) {
   }
 
   renderTimeline(stopEtas, current);
+  updateOffscreenBusButton();
 
   // Refresh waiting rider ETA smoothly
   if (riderLocation) {
@@ -553,12 +575,17 @@ shareWhatsappBtn.addEventListener("click", () => {
 });
 
 // Map controls
-followBusBtn.addEventListener("click", () => {
-  if (!latestState?.current) return;
+function jumpToBus() {
+  if (!latestState?.current || latestState.current.waitingForGps) {
+    showToast("No live bus GPS received yet.");
+    return;
+  }
   followBus = true;
   followBusBtn.textContent = "Following Bus";
   focusOnBus(latestState.current.lat, latestState.current.lng, 15);
-});
+}
+followBusBtn.addEventListener("click", jumpToBus);
+locateBusOffscreenBtn.addEventListener("click", jumpToBus);
 toggleLockBtn.addEventListener("click", () => applyMapLock(!mapLocked));
 fitRouteBtn.addEventListener("click", () => {
   followBus = false;
