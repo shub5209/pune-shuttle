@@ -1,0 +1,26 @@
+[
+  {
+    "id": "ambedkar-chowk",
+    "name": "Ambedkar Chowk",
+    "subtitle": "Dr. Babasaheb Ambedkar Chowk (Karvenagar / Warje)",
+    "lat": 18.489,
+    "lng": 73.822,
+    "order": 1
+  },
+  {
+    "id": "rajaram-bridge",
+    "name": "Rajaram Bridge",
+    "subtitle": "Sinhagad Rd / Mutha River Crossing",
+    "lat": 18.48758,
+    "lng": 73.82912,
+    "order": 2
+  },
+  {
+    "id": "swargate",
+    "name": "Swargate",
+    "subtitle": "Swargate Bus & Metro Hub",
+    "lat": 18.4996,
+    "lng": 73.8578,
+    "order": 3
+  }
+]
