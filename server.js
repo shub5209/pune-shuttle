@@ -462,21 +462,76 @@ app.get("/api/eta", (req, res) => {
     return res.status(400).json({ error: "Valid lat and lng query params required." });
   }
 
+  const { haversineKm } = require("./lib/locationParser");
+  const { index: riderIdx, offRouteKm } = findNearestRouteIndex(lat, lng, routeCoords);
+  const nearestStop = findNearestStop(lat, lng, stops);
+  const busIsOffline = Boolean(state.current.waitingForGps || state.current.isOffline);
+
+  // If the RIDER is outside the Pune shuttle corridor (> 1.5 km from route),
+  // ALWAYS guide them to the nearest stop with distance, travel time & directions
+  // (even if the bus is currently offline)!
+  if (offRouteKm > 1.5) {
+    const targetStop =
+      stops.find((s) => s.id === nearestStop?.id) || stops[0];
+    const distToStopKm = Number(
+      haversineKm(lat, lng, targetStop.lat, targetStop.lng).toFixed(2)
+    );
+    const isWalkable = distToStopKm <= 2.5;
+    const travelMode = isWalkable ? "walk" : "drive";
+    const speedForMode = isWalkable ? 5 : 25; // 5 km/h walk, 25 km/h city drive/auto
+    const etaToStopMin = Math.max(1, Math.round((distToStopKm / speedForMode) * 60));
+    const googleMapsMode = isWalkable ? "walking" : "driving";
+    const googleMapsUrl =
+      `https://www.google.com/maps/dir/?api=1` +
+      `&origin=${lat},${lng}` +
+      `&destination=${targetStop.lat},${targetStop.lng}` +
+      `&travelmode=${googleMapsMode}`;
+
+    return res.json({
+      busOffline: busIsOffline,
+      offRoute: true,
+      riderOutsideRoute: true,
+      rider: { lat, lng, nearestRouteIndex: riderIdx, offRouteKm, nearestStop },
+      bus: {
+        lat: state.current.lat,
+        lng: state.current.lng,
+        headline: state.current.headline,
+        detail: state.current.detail,
+        direction: state.current.direction,
+        destination: state.current.destination
+      },
+      guidance: {
+        targetStop: {
+          id: targetStop.id,
+          name: targetStop.name,
+          lat: targetStop.lat,
+          lng: targetStop.lng
+        },
+        distanceKm: distToStopKm,
+        travelMode,
+        etaMin: etaToStopMin,
+        googleMapsUrl
+      },
+      etaMin: null,
+      roadDistanceKm: distToStopKm,
+      viaTurnaround: false
+    });
+  }
+
   // Never falsely report "Arriving now" when the bus is offline or waiting for GPS
-  if (state.current.waitingForGps || state.current.isOffline) {
+  if (busIsOffline) {
     return res.json({
       busOffline: true,
       etaMin: null,
       roadDistanceKm: null,
       viaTurnaround: false,
-      rider: { lat, lng, nearestStop: findNearestStop(lat, lng, stops) },
+      rider: { lat, lng, nearestStop },
       bus: { headline: state.current.headline, detail: state.current.detail }
     });
   }
 
   // If the bus is actually off the Pune corridor (e.g. in another city),
   // compute real straight/road distance from bus to target — NEVER snap to Ambedkar Chowk!
-  const { haversineKm } = require("./lib/locationParser");
   const isOffRoute = !state.current.isMock && (state.current.offRouteKm || 0) > 2;
   if (isOffRoute) {
     const directKm = Number(
@@ -486,7 +541,7 @@ app.get("/api/eta", (req, res) => {
     return res.json({
       busOffline: false,
       offRoute: true,
-      rider: { lat, lng, nearestStop: findNearestStop(lat, lng, stops) },
+      rider: { lat, lng, nearestStop },
       bus: {
         lat: state.current.lat,
         lng: state.current.lng,
@@ -496,30 +551,6 @@ app.get("/api/eta", (req, res) => {
       },
       etaMin,
       roadDistanceKm: directKm,
-      viaTurnaround: false
-    });
-  }
-
-  const { index: riderIdx, offRouteKm } = findNearestRouteIndex(lat, lng, routeCoords);
-  const nearestStop = findNearestStop(lat, lng, stops);
-
-  // If the RIDER is far from the Pune shuttle corridor (> 3 km),
-  // don't pretend the bus is arriving at their house in another city!
-  if (offRouteKm > 3) {
-    return res.json({
-      busOffline: false,
-      offRoute: true,
-      riderOutsideRoute: true,
-      rider: { lat, lng, nearestRouteIndex: riderIdx, offRouteKm, nearestStop },
-      bus: {
-        lat: state.current.lat,
-        lng: state.current.lng,
-        headline: state.current.headline,
-        direction: state.current.direction,
-        destination: state.current.destination
-      },
-      etaMin: null,
-      roadDistanceKm: offRouteKm,
       viaTurnaround: false
     });
   }
