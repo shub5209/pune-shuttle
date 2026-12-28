@@ -29,6 +29,8 @@ let youMarker = null;
 let stopMarkers = {};
 let traveledLine = null;
 let mapLocked = true;
+let followBus = false;
+let hasAutoFocusedOffRoute = false;
 
 let latestState = null;
 let riderLocation = null; // { lat, lng, label, isMockStop }
@@ -43,6 +45,8 @@ const directionChip = document.getElementById("directionChip");
 const routeDistChip = document.getElementById("routeDistChip");
 const toggleLockBtn = document.getElementById("toggleLockBtn");
 const fitRouteBtn = document.getElementById("fitRouteBtn");
+const followBusBtn = document.getElementById("followBusBtn");
+const stopBusShareBtn = document.getElementById("stopBusShareBtn");
 
 const hudHeadline = document.getElementById("hudHeadline");
 const hudDetail = document.getElementById("hudDetail");
@@ -87,6 +91,9 @@ function setBadge(mode, source) {
   if (mode === "live") {
     liveBadge.classList.add("pill-live");
     liveBadgeText.textContent = source === "traccar" ? "Traccar Live" : "Live GPS";
+  } else if (mode === "waiting") {
+    liveBadge.classList.add("pill-demo");
+    liveBadgeText.textContent = "Waiting GPS";
   } else if (mode === "offline") {
     liveBadge.classList.add("pill-offline");
     liveBadgeText.textContent = "Offline";
@@ -137,9 +144,10 @@ function initMap(routePayload) {
   });
 
   // Clean, readable light basemap (OpenStreetMap)
+  // minZoom 5 allows showing real bus locations anywhere (e.g. Nashik, Pune, etc.)
   L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
     maxZoom: 18,
-    minZoom: 12,
+    minZoom: 5,
     attribution: "&copy; OpenStreetMap"
   }).addTo(map);
 
@@ -339,41 +347,71 @@ function renderTimeline(stopEtas, current) {
   });
 }
 
+function focusOnBus(lat, lng, zoom = 15) {
+  if (!map) return;
+  if (mapLocked) applyMapLock(false);
+  map.setView([lat, lng], Math.max(map.getZoom(), zoom), { animate: true });
+}
+
 function applyState(state) {
   if (!state || !state.current) return;
   latestState = state;
   const { current, stopEtas } = state;
 
-  setBadge(current.isMock ? "demo" : "live", current.source);
+  if (current.waitingForGps) {
+    setBadge("waiting", current.source);
+  } else {
+    setBadge(current.isMock ? "demo" : "live", current.source);
+  }
 
   if (busMarker) {
     busMarker.setLatLng([current.lat, current.lng]);
   }
 
-  // Highlight traveled road segment behind the bus
-  if (traveledLine && routeCoords.length > 1) {
-    const idx = Math.max(0, Math.min(routeCoords.length - 1, current.routeIndex || 0));
-    const slice =
-      current.direction === "forward"
-        ? routeCoords.slice(0, idx + 1)
-        : routeCoords.slice(idx);
-    traveledLine.setLatLngs(slice);
+  // IMPORTANT: If a real bus GPS update arrives outside the Pune route (e.g. Nashik),
+  // automatically unlock & center the map on the real bus so it is never hidden off-screen!
+  const isOffRoute = !current.waitingForGps && !current.isMock && (current.offRouteKm || 0) > 2;
+  if (isOffRoute && (!hasAutoFocusedOffRoute || followBus)) {
+    hasAutoFocusedOffRoute = true;
+    followBus = true;
+    followBusBtn.textContent = "Following Bus";
+    focusOnBus(current.lat, current.lng, 15);
+  } else if (followBus && !current.waitingForGps) {
+    map.panTo([current.lat, current.lng], { animate: true });
   }
 
-  directionChip.textContent = `→ ${current.destination}`;
+  // Highlight traveled road segment only when bus is on the Pune route
+  if (traveledLine && routeCoords.length > 1) {
+    if (isOffRoute || current.waitingForGps) {
+      traveledLine.setLatLngs([]);
+    } else {
+      const idx = Math.max(0, Math.min(routeCoords.length - 1, current.routeIndex || 0));
+      const slice =
+        current.direction === "forward"
+          ? routeCoords.slice(0, idx + 1)
+          : routeCoords.slice(idx);
+      traveledLine.setLatLngs(slice);
+    }
+  }
+
+  directionChip.textContent = isOffRoute
+    ? "Live GPS Active"
+    : `→ ${current.destination}`;
   hudHeadline.textContent = current.headline;
   const battSuffix =
     typeof current.batteryPct === "number" ? ` • Bus Battery ${current.batteryPct}%` : "";
   hudDetail.textContent = `${current.detail}${battSuffix}`;
   hudSpeed.textContent = `${Math.round(current.speedKmh || 0)} km/h`;
-  hudUpdated.textContent = timeAgo(current.updatedAt);
+  hudUpdated.textContent = current.waitingForGps ? "—" : timeAgo(current.updatedAt);
 
   // Next stop ETA directly ahead
   const nextStop = (stopEtas || [])
     .filter((s) => s.status === "upcoming" && !s.viaTurnaround)
     .sort((a, b) => a.distanceKm - b.distanceKm)[0];
 
-  if ((stopEtas || []).some((s) => s.status === "arrived")) {
+  if (current.waitingForGps || isOffRoute) {
+    hudNextEta.textContent = isOffRoute ? `${current.offRouteKm} km` : "—";
+  } else if ((stopEtas || []).some((s) => s.status === "arrived")) {
     hudNextEta.textContent = "Arrived";
   } else if (nextStop) {
     hudNextEta.textContent = `~${nextStop.etaMin} min`;
@@ -441,8 +479,7 @@ optMyLocation.addEventListener("click", () => {
   );
 });
 
-// Option 2: Companion sitting inside the bus shares live GPS
-// TODO: This directly overrides Mock GPS mode and moves the real bus marker!
+// Option 2: Companion sitting inside the bus shares live GPS (Android Chrome & iOS Safari)
 optBusLocation.addEventListener("click", () => {
   closeModal();
   if (!navigator.geolocation) {
@@ -451,28 +488,52 @@ optBusLocation.addEventListener("click", () => {
   }
 
   if (busWatchId !== null) navigator.geolocation.clearWatch(busWatchId);
-  showToast("Sharing your live GPS as the Shuttle Bus...");
+  followBus = true;
+  followBusBtn.textContent = "Following Bus";
+  stopBusShareBtn.style.display = "inline-flex";
+  showToast("Sharing your live GPS as the Bus — map will center on you!");
 
   busWatchId = navigator.geolocation.watchPosition(
     async (pos) => {
+      const speedKmh =
+        typeof pos.coords.speed === "number" && pos.coords.speed >= 0
+          ? pos.coords.speed * 3.6
+          : 0;
       try {
-        await fetch("/api/location", {
+        const res = await fetch("/api/location", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             lat: pos.coords.latitude,
             lng: pos.coords.longitude,
+            speedKmh,
+            bearing: typeof pos.coords.heading === "number" ? pos.coords.heading : null,
             source: "live-gps",
-            sharedBy: "Bus Companion"
+            sharedBy: "Bus Live GPS"
           })
         });
+        if (res.ok) {
+          focusOnBus(pos.coords.latitude, pos.coords.longitude, 15);
+        }
       } catch (e) {
         console.warn("Bus GPS upload failed:", e);
       }
     },
-    (err) => showToast(`Bus GPS error: ${err.message}`),
-    { enableHighAccuracy: true, maximumAge: 3000, timeout: 12000 }
+    (err) => {
+      showToast(`Bus GPS error: ${err.message}`);
+      stopBusShareBtn.style.display = "none";
+    },
+    { enableHighAccuracy: true, maximumAge: 2000, timeout: 15000 }
   );
+});
+
+stopBusShareBtn.addEventListener("click", () => {
+  if (busWatchId !== null) {
+    navigator.geolocation.clearWatch(busWatchId);
+    busWatchId = null;
+  }
+  stopBusShareBtn.style.display = "none";
+  showToast("Stopped broadcasting live bus GPS.");
 });
 
 // Share on WhatsApp
@@ -486,8 +547,18 @@ shareWhatsappBtn.addEventListener("click", () => {
 });
 
 // Map controls
+followBusBtn.addEventListener("click", () => {
+  if (!latestState?.current) return;
+  followBus = true;
+  followBusBtn.textContent = "Following Bus";
+  focusOnBus(latestState.current.lat, latestState.current.lng, 15);
+});
 toggleLockBtn.addEventListener("click", () => applyMapLock(!mapLocked));
-fitRouteBtn.addEventListener("click", fitRoute);
+fitRouteBtn.addEventListener("click", () => {
+  followBus = false;
+  followBusBtn.textContent = "Follow Bus";
+  fitRoute();
+});
 
 // Keep relative time fresh
 setInterval(() => {
