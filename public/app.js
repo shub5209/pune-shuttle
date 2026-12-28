@@ -1,0 +1,519 @@
+/* Pune Shuttle — Live Road Map, Mock GPS & Rider ETA Tracker */
+
+const busIconSvg = `
+  <div class="bus-marker-wrap">
+    <div class="bus-pulse"></div>
+    <div class="bus-badge" aria-label="Shuttle Bus">
+      <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M8 6v6" /><path d="M15 6v6" /><path d="M2 12h19.6" />
+        <path d="M18 18h3s.5-1.7.8-2.8c.1-.4.2-.8.2-1.2 0-.4-.1-.8-.2-1.2l-1.4-5C20.1 6.8 19.1 6 18 6H4a2 2 0 0 0-2 2v10h3" />
+        <circle cx="7" cy="18" r="2" /><path d="M9 18h5" /><circle cx="16" cy="18" r="2" />
+      </svg>
+    </div>
+  </div>
+`;
+
+const youMarkerHtml = `
+  <div class="you-marker-wrap">
+    <div class="you-pulse"></div>
+    <div class="you-dot" aria-label="Your Location"></div>
+  </div>
+`;
+
+let map = null;
+let routeBounds = null;
+let routeCoords = [];
+let stops = [];
+let busMarker = null;
+let youMarker = null;
+let stopMarkers = {};
+let traveledLine = null;
+let mapLocked = true;
+
+let latestState = null;
+let riderLocation = null; // { lat, lng, label, isMockStop }
+let riderWatchId = null;
+let busWatchId = null;
+let etaFetchTimer = null;
+
+// UI refs
+const liveBadge = document.getElementById("liveBadge");
+const liveBadgeText = document.getElementById("liveBadgeText");
+const directionChip = document.getElementById("directionChip");
+const routeDistChip = document.getElementById("routeDistChip");
+const toggleLockBtn = document.getElementById("toggleLockBtn");
+const fitRouteBtn = document.getElementById("fitRouteBtn");
+
+const hudHeadline = document.getElementById("hudHeadline");
+const hudDetail = document.getElementById("hudDetail");
+const hudNextEta = document.getElementById("hudNextEta");
+const hudSpeed = document.getElementById("hudSpeed");
+const hudUpdated = document.getElementById("hudUpdated");
+
+const riderModeTag = document.getElementById("riderModeTag");
+const riderEtaBig = document.getElementById("riderEtaBig");
+const riderDistText = document.getElementById("riderDistText");
+const riderEtaDesc = document.getElementById("riderEtaDesc");
+const waitingStopChips = document.getElementById("waitingStopChips");
+
+const timelineDirLabel = document.getElementById("timelineDirLabel");
+const routeTimeline = document.getElementById("routeTimeline");
+
+const shareLocationBtn = document.getElementById("shareLocationBtn");
+const shareWhatsappBtn = document.getElementById("shareWhatsappBtn");
+const locationModal = document.getElementById("locationModal");
+const optMyLocation = document.getElementById("optMyLocation");
+const optBusLocation = document.getElementById("optBusLocation");
+const closeModalBtn = document.getElementById("closeModalBtn");
+const toastEl = document.getElementById("toast");
+
+function showToast(msg) {
+  toastEl.textContent = msg;
+  toastEl.classList.add("show");
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => toastEl.classList.remove("show"), 2600);
+}
+
+function timeAgo(iso) {
+  if (!iso) return "—";
+  const sec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
+  if (sec < 5) return "Now";
+  if (sec < 60) return `${sec}s ago`;
+  return `${Math.floor(sec / 60)}m ago`;
+}
+
+function setBadge(mode, source) {
+  liveBadge.className = "pill";
+  if (mode === "live") {
+    liveBadge.classList.add("pill-live");
+    liveBadgeText.textContent = source === "traccar" ? "Traccar Live" : "Live GPS";
+  } else if (mode === "offline") {
+    liveBadge.classList.add("pill-offline");
+    liveBadgeText.textContent = "Offline";
+  } else {
+    liveBadge.classList.add("pill-demo");
+    liveBadgeText.textContent = "Demo GPS";
+  }
+}
+
+function applyMapLock(locked) {
+  mapLocked = locked;
+  if (!map) return;
+
+  if (locked) {
+    map.dragging.disable();
+    map.scrollWheelZoom.disable();
+    map.doubleClickZoom.disable();
+    map.boxZoom.disable();
+    map.keyboard.disable();
+    map.touchZoom.disable();
+    toggleLockBtn.textContent = "Map Locked";
+    fitRoute();
+  } else {
+    map.dragging.enable();
+    map.scrollWheelZoom.enable();
+    map.doubleClickZoom.enable();
+    map.boxZoom.enable();
+    map.keyboard.enable();
+    map.touchZoom.enable();
+    toggleLockBtn.textContent = "Lock Map";
+  }
+}
+
+function fitRoute() {
+  if (!map || !routeBounds) return;
+  map.fitBounds(routeBounds.pad(0.18), { paddingBottomRight: [0, 68], animate: false });
+}
+
+function initMap(routePayload) {
+  stops = routePayload.stops || [];
+  routeCoords = routePayload.coordinates || [];
+
+  routeDistChip.textContent = `Official Road • ${routePayload.distanceKm} km`;
+
+  map = L.map("map", {
+    zoomControl: false,
+    attributionControl: true
+  });
+
+  // Clean, readable light basemap (OpenStreetMap)
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 18,
+    minZoom: 12,
+    attribution: "&copy; OpenStreetMap"
+  }).addTo(map);
+
+  routeBounds = L.latLngBounds(routeCoords);
+
+  // Outer white casing so the official road path pops clearly over the map
+  L.polyline(routeCoords, {
+    color: "#ffffff",
+    weight: 10,
+    opacity: 0.92,
+    lineJoin: "round",
+    lineCap: "round"
+  }).addTo(map);
+
+  // Official Pune road path
+  L.polyline(routeCoords, {
+    color: "#2563eb",
+    weight: 5.5,
+    opacity: 0.88,
+    lineJoin: "round",
+    lineCap: "round"
+  }).addTo(map);
+
+  // Traveled progress line (orange highlight behind the bus)
+  traveledLine = L.polyline([], {
+    color: "#f97316",
+    weight: 5.5,
+    opacity: 0.95,
+    lineJoin: "round",
+    lineCap: "round"
+  }).addTo(map);
+
+  // Stop markers with permanent labels
+  stops.forEach((stop, i) => {
+    const icon = L.divIcon({
+      className: "",
+      html: `<div class="stop-pin" id="pin-${stop.id}">${i + 1}</div>`,
+      iconSize: [28, 28],
+      iconAnchor: [14, 14]
+    });
+
+    const marker = L.marker([stop.lat, stop.lng], { icon, zIndexOffset: 200 })
+      .addTo(map)
+      .bindTooltip(stop.name, {
+        permanent: true,
+        direction: "top",
+        offset: [0, -16],
+        className: "stop-tooltip"
+      });
+    stopMarkers[stop.id] = marker;
+  });
+
+  // Live Shuttle Bus Marker
+  const busIcon = L.divIcon({
+    className: "bus-marker-container",
+    html: busIconSvg,
+    iconSize: [52, 52],
+    iconAnchor: [26, 26]
+  });
+
+  const startCoord = routeCoords[0] || [18.489, 73.822];
+  busMarker = L.marker(startCoord, { icon: busIcon, zIndexOffset: 1000 }).addTo(map);
+
+  renderWaitingChips();
+  applyMapLock(true);
+}
+
+function renderWaitingChips() {
+  waitingStopChips.innerHTML = stops
+    .map(
+      (s) =>
+        `<button class="wait-chip" type="button" data-id="${s.id}" data-lat="${s.lat}" data-lng="${s.lng}" data-name="${s.name}">At ${s.name}</button>`
+    )
+    .join("");
+
+  waitingStopChips.querySelectorAll(".wait-chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      setRiderLocation(
+        Number(btn.dataset.lat),
+        Number(btn.dataset.lng),
+        btn.dataset.name,
+        true
+      );
+      waitingStopChips.querySelectorAll(".wait-chip").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+    });
+  });
+}
+
+function setRiderLocation(lat, lng, label, isStopPreset = false) {
+  riderLocation = { lat, lng, label, isStopPreset };
+
+  const youIcon = L.divIcon({
+    className: "",
+    html: youMarkerHtml,
+    iconSize: [36, 36],
+    iconAnchor: [18, 18]
+  });
+
+  if (!youMarker) {
+    youMarker = L.marker([lat, lng], { icon: youIcon, zIndexOffset: 900 })
+      .addTo(map)
+      .bindTooltip("You are here", {
+        permanent: true,
+        direction: "bottom",
+        offset: [0, 12],
+        className: "stop-tooltip"
+      });
+  } else {
+    youMarker.setLatLng([lat, lng]);
+  }
+
+  riderModeTag.textContent = isStopPreset ? "Waiting Stop" : "Your Live GPS";
+  riderModeTag.style.background = "rgba(14, 165, 233, 0.25)";
+  riderModeTag.style.color = "#bae6fd";
+
+  refreshRiderEta();
+  if (latestState) renderTimeline(latestState.stopEtas, latestState.current);
+}
+
+async function refreshRiderEta() {
+  if (!riderLocation) return;
+  try {
+    const res = await fetch(`/api/eta?lat=${riderLocation.lat}&lng=${riderLocation.lng}`);
+    if (!res.ok) return;
+    const data = await res.json();
+
+    if (data.etaMin === 0) {
+      riderEtaBig.textContent = "Arriving now";
+      riderEtaBig.className = "eta-big arriving";
+    } else {
+      riderEtaBig.textContent = `~${data.etaMin} min`;
+      riderEtaBig.className = "eta-big";
+    }
+
+    riderDistText.textContent = `${data.roadDistanceKm} km by road`;
+
+    const turnaroundNote = data.viaTurnaround
+      ? ` (bus will turn around at ${data.bus.destination} first)`
+      : "";
+    const nearestName = riderLocation.label || data.rider?.nearestStop?.name || "your location";
+
+    riderEtaDesc.innerHTML = `Bus is currently <strong>${data.bus.headline}</strong> and will reach <strong>${nearestName}</strong> in <strong>${
+      data.etaMin === 0 ? "under a minute" : `~${data.etaMin} min`
+    }</strong>${turnaroundNote}.`;
+  } catch (err) {
+    console.warn("ETA lookup failed:", err);
+  }
+}
+
+function renderTimeline(stopEtas, current) {
+  if (!Array.isArray(stopEtas)) return;
+
+  const isForward = current.direction === "forward";
+  timelineDirLabel.textContent = isForward
+    ? "→ Swargate"
+    : "→ Ambedkar Chowk";
+
+  const ordered = isForward ? [...stopEtas] : [...stopEtas].reverse();
+
+  routeTimeline.innerHTML = ordered
+    .map((stop, idx) => {
+      const isRiderStop =
+        riderLocation &&
+        riderLocation.isStopPreset &&
+        riderLocation.label === stop.name;
+
+      let etaHtml = "";
+      if (stop.status === "arrived") {
+        etaHtml = `<div class="tl-min">At stop</div><div class="tl-km">Now</div>`;
+      } else if (stop.status === "passed") {
+        etaHtml = `<div class="tl-min">Passed</div><div class="tl-km">~${stop.etaMin}m return</div>`;
+      } else {
+        etaHtml = `<div class="tl-min">~${stop.etaMin} min</div><div class="tl-km">${stop.distanceKm} km</div>`;
+      }
+
+      return `
+        <div class="timeline-item ${stop.status}">
+          <div class="timeline-node">${stop.status === "arrived" ? "🚌" : idx + 1}</div>
+          <div>
+            <div class="tl-name">
+              ${stop.name}
+              ${isRiderStop ? `<span class="you-tag">You</span>` : ""}
+            </div>
+            <div class="tl-sub">${stop.subtitle || ""}</div>
+          </div>
+          <div class="tl-eta">${etaHtml}</div>
+        </div>
+      `;
+    })
+    .join("");
+
+  // Highlight active stop pin on map
+  stopEtas.forEach((s) => {
+    const el = document.getElementById(`pin-${s.id}`);
+    if (el) el.classList.toggle("active", s.status === "arrived");
+  });
+}
+
+function applyState(state) {
+  if (!state || !state.current) return;
+  latestState = state;
+  const { current, stopEtas } = state;
+
+  setBadge(current.isMock ? "demo" : "live", current.source);
+
+  if (busMarker) {
+    busMarker.setLatLng([current.lat, current.lng]);
+  }
+
+  // Highlight traveled road segment behind the bus
+  if (traveledLine && routeCoords.length > 1) {
+    const idx = Math.max(0, Math.min(routeCoords.length - 1, current.routeIndex || 0));
+    const slice =
+      current.direction === "forward"
+        ? routeCoords.slice(0, idx + 1)
+        : routeCoords.slice(idx);
+    traveledLine.setLatLngs(slice);
+  }
+
+  directionChip.textContent = `→ ${current.destination}`;
+  hudHeadline.textContent = current.headline;
+  const battSuffix =
+    typeof current.batteryPct === "number" ? ` • Bus Battery ${current.batteryPct}%` : "";
+  hudDetail.textContent = `${current.detail}${battSuffix}`;
+  hudSpeed.textContent = `${Math.round(current.speedKmh || 0)} km/h`;
+  hudUpdated.textContent = timeAgo(current.updatedAt);
+
+  // Next stop ETA directly ahead
+  const nextStop = (stopEtas || [])
+    .filter((s) => s.status === "upcoming" && !s.viaTurnaround)
+    .sort((a, b) => a.distanceKm - b.distanceKm)[0];
+
+  if ((stopEtas || []).some((s) => s.status === "arrived")) {
+    hudNextEta.textContent = "Arrived";
+  } else if (nextStop) {
+    hudNextEta.textContent = `~${nextStop.etaMin} min`;
+  } else {
+    hudNextEta.textContent = "—";
+  }
+
+  renderTimeline(stopEtas, current);
+
+  // Refresh waiting rider ETA smoothly
+  if (riderLocation) {
+    clearTimeout(etaFetchTimer);
+    etaFetchTimer = setTimeout(refreshRiderEta, 200);
+  }
+}
+
+function connectStream() {
+  const es = new EventSource("/api/stream");
+  es.onmessage = (event) => {
+    try {
+      applyState(JSON.parse(event.data));
+    } catch (err) {
+      console.warn("Invalid SSE payload:", err);
+    }
+  };
+  es.onerror = () => setBadge("offline");
+}
+
+// ---------- User Actions: ONLY "Share Location" & "Share on WhatsApp" ----------
+
+function openModal() {
+  locationModal.classList.add("open");
+}
+
+function closeModal() {
+  locationModal.classList.remove("open");
+}
+
+shareLocationBtn.addEventListener("click", openModal);
+closeModalBtn.addEventListener("click", closeModal);
+locationModal.addEventListener("click", (e) => {
+  if (e.target === locationModal) closeModal();
+});
+
+// Option 1: Share Rider's Current / Live Location (waiting commuter)
+optMyLocation.addEventListener("click", () => {
+  closeModal();
+  if (!navigator.geolocation) {
+    showToast("GPS not available — pick a waiting stop below.");
+    return;
+  }
+
+  if (riderWatchId !== null) navigator.geolocation.clearWatch(riderWatchId);
+  showToast("Finding your live location...");
+
+  riderWatchId = navigator.geolocation.watchPosition(
+    (pos) => {
+      waitingStopChips.querySelectorAll(".wait-chip").forEach((b) => b.classList.remove("active"));
+      setRiderLocation(pos.coords.latitude, pos.coords.longitude, "your location", false);
+    },
+    (err) => {
+      showToast(`Location denied (${err.message}). Pick a waiting stop below.`);
+    },
+    { enableHighAccuracy: true, maximumAge: 5000, timeout: 12000 }
+  );
+});
+
+// Option 2: Companion sitting inside the bus shares live GPS
+// TODO: This directly overrides Mock GPS mode and moves the real bus marker!
+optBusLocation.addEventListener("click", () => {
+  closeModal();
+  if (!navigator.geolocation) {
+    showToast("GPS not supported in this browser.");
+    return;
+  }
+
+  if (busWatchId !== null) navigator.geolocation.clearWatch(busWatchId);
+  showToast("Sharing your live GPS as the Shuttle Bus...");
+
+  busWatchId = navigator.geolocation.watchPosition(
+    async (pos) => {
+      try {
+        await fetch("/api/location", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            lat: pos.coords.latitude,
+            lng: pos.coords.longitude,
+            source: "live-gps",
+            sharedBy: "Bus Companion"
+          })
+        });
+      } catch (e) {
+        console.warn("Bus GPS upload failed:", e);
+      }
+    },
+    (err) => showToast(`Bus GPS error: ${err.message}`),
+    { enableHighAccuracy: true, maximumAge: 3000, timeout: 12000 }
+  );
+});
+
+// Share on WhatsApp
+shareWhatsappBtn.addEventListener("click", () => {
+  const url = window.location.origin;
+  const info = latestState?.current
+    ? `${latestState.current.headline} (${latestState.current.detail}).`
+    : "";
+  const msg = `Track the Pune Shuttle live here: ${url} ${info}`.trim();
+  window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, "_blank", "noopener");
+});
+
+// Map controls
+toggleLockBtn.addEventListener("click", () => applyMapLock(!mapLocked));
+fitRouteBtn.addEventListener("click", fitRoute);
+
+// Keep relative time fresh
+setInterval(() => {
+  if (latestState?.current?.updatedAt) {
+    hudUpdated.textContent = timeAgo(latestState.current.updatedAt);
+  }
+}, 5000);
+
+// Boot
+async function boot() {
+  try {
+    const [routeRes, locRes] = await Promise.all([
+      fetch("/api/route"),
+      fetch("/api/location")
+    ]);
+    const routePayload = await routeRes.json();
+    const locPayload = await locRes.json();
+
+    initMap(routePayload);
+    applyState(locPayload);
+    connectStream();
+  } catch (err) {
+    console.error("Boot error:", err);
+    setBadge("offline");
+    hudHeadline.textContent = "Unable to connect";
+  }
+}
+
+boot();
