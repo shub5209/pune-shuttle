@@ -92,7 +92,12 @@ function setBadge(mode, source) {
   liveBadge.className = "pill";
   if (mode === "live") {
     liveBadge.classList.add("pill-live");
-    liveBadgeText.textContent = source === "traccar" ? "Traccar Live" : "Live GPS";
+    liveBadgeText.textContent =
+      source === "traccar"
+        ? "Traccar Live"
+        : source === "owntracks"
+          ? "OwnTracks Live"
+          : "Live GPS";
   } else if (mode === "waiting") {
     liveBadge.classList.add("pill-demo");
     liveBadgeText.textContent = "Waiting GPS";
