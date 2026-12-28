@@ -79,6 +79,49 @@ const stops = rawStops.map((stop) => {
   return { ...stop, routeIndex: index };
 });
 
+// Lightweight reverse-geocoding cache (Nominatim) so users see readable place names
+// like "Near College Road, Nashik" instead of raw lat/lng coordinates.
+const geocodeCache = new Map();
+let lastResolvedPlace = null;
+
+async function reverseGeocode(lat, lng) {
+  const key = `${lat.toFixed(3)},${lng.toFixed(3)}`;
+  if (geocodeCache.has(key)) return geocodeCache.get(key);
+
+  try {
+    const res = await fetch(
+      `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&zoom=16`,
+      { headers: { "User-Agent": "PuneShuttleTracker/1.0" } }
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+    const addr = data.address || {};
+    const area =
+      addr.neighbourhood ||
+      addr.suburb ||
+      addr.road ||
+      addr.village ||
+      addr.town ||
+      "";
+    const city = addr.city || addr.town || addr.county || addr.state_district || "";
+    const label = [area, city].filter(Boolean).join(", ") || (data.display_name || "").split(",").slice(0, 2).join(", ").trim();
+    if (label) {
+      geocodeCache.set(key, label);
+      return label;
+    }
+  } catch (err) {
+    console.warn("Reverse geocode skipped:", err.message);
+  }
+  return null;
+}
+
+function formatDurationShort(minutes) {
+  if (minutes <= 0) return "Now";
+  if (minutes < 60) return `${minutes} min`;
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return m > 0 ? `${h}h ${m}m` : `${h}h`;
+}
 // Save & load last real bus location so refreshes / new viewers see it immediately
 function savePersistedState(nextState) {
   try {
@@ -152,9 +195,11 @@ function buildStatePayload({
       destination: stops[stops.length - 1]?.name || "Swargate"
     };
   } else if (routeCheck > 2) {
+    const estMin = Math.max(1, Math.round((routeCheck / AVG_SPEED_KMH) * 60));
+    const placeText = lastResolvedPlace ? `Near ${lastResolvedPlace}` : "Shuttle Live";
     status = {
-      headline: `Live GPS (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
-      detail: `${routeCheck.toFixed(1)} km from Pune shuttle route`,
+      headline: placeText,
+      detail: `~${formatDurationShort(estMin)} from Pune route (${Math.round(routeCheck)} km)`,
       destination: stops[stops.length - 1]?.name || "Swargate"
     };
   }
@@ -252,6 +297,20 @@ function updateRealBusLocation({ lat, lng, source, sharedBy, speedKmh, bearing, 
 
   savePersistedState(state);
   broadcastState();
+
+  // Resolve a readable place name asynchronously when outside the Pune corridor
+  if (offRouteKm > 2) {
+    reverseGeocode(lat, lng).then((place) => {
+      if (!place || place === lastResolvedPlace) return;
+      lastResolvedPlace = place;
+      state.current.headline = `Near ${place}`;
+      savePersistedState(state);
+      broadcastState();
+    });
+  } else {
+    lastResolvedPlace = null;
+  }
+
   return state.current;
 }
 
