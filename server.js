@@ -501,6 +501,29 @@ app.get("/api/eta", (req, res) => {
   }
 
   const { index: riderIdx, offRouteKm } = findNearestRouteIndex(lat, lng, routeCoords);
+  const nearestStop = findNearestStop(lat, lng, stops);
+
+  // If the RIDER is far from the Pune shuttle corridor (> 3 km),
+  // don't pretend the bus is arriving at their house in another city!
+  if (offRouteKm > 3) {
+    return res.json({
+      busOffline: false,
+      offRoute: true,
+      riderOutsideRoute: true,
+      rider: { lat, lng, nearestRouteIndex: riderIdx, offRouteKm, nearestStop },
+      bus: {
+        lat: state.current.lat,
+        lng: state.current.lng,
+        headline: state.current.headline,
+        direction: state.current.direction,
+        destination: state.current.destination
+      },
+      etaMin: null,
+      roadDistanceKm: offRouteKm,
+      viaTurnaround: false
+    });
+  }
+
   const { km, viaTurnaround } = computeDirectedDistanceKm(
     state.current.routeIndex,
     riderIdx,
@@ -511,11 +534,11 @@ app.get("/api/eta", (req, res) => {
   const actualDirectKm = haversineKm(state.current.lat, state.current.lng, lat, lng);
   const isActuallyAtSpot = actualDirectKm <= 0.15 && roadKm <= 0.18;
   const etaMin = isActuallyAtSpot ? 0 : Math.max(1, Math.round((roadKm / AVG_SPEED_KMH) * 60));
-  const nearestStop = findNearestStop(lat, lng, stops);
 
   return res.json({
     busOffline: false,
     offRoute: false,
+    riderOutsideRoute: false,
     rider: { lat, lng, nearestRouteIndex: riderIdx, offRouteKm, nearestStop },
     bus: {
       lat: state.current.lat,
