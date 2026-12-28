@@ -106,10 +106,7 @@ function setBadge(mode, source) {
         : source === "owntracks"
           ? "OwnTracks Live"
           : "Live GPS";
-  } else if (mode === "waiting") {
-    liveBadge.classList.add("pill-demo");
-    liveBadgeText.textContent = "Waiting GPS";
-  } else if (mode === "offline") {
+  } else if (mode === "waiting" || mode === "offline") {
     liveBadge.classList.add("pill-offline");
     liveBadgeText.textContent = "Offline";
   } else {
@@ -257,29 +254,40 @@ function renderWaitingChips() {
 function setRiderLocation(lat, lng, label, isStopPreset = false) {
   riderLocation = { lat, lng, label, isStopPreset };
 
-  const youIcon = L.divIcon({
-    className: "",
-    html: youMarkerHtml,
-    iconSize: [36, 36],
-    iconAnchor: [18, 18]
-  });
-
-  if (!youMarker) {
-    youMarker = L.marker([lat, lng], { icon: youIcon, zIndexOffset: 900 })
-      .addTo(map)
-      .bindTooltip("You are here", {
-        permanent: true,
-        direction: "bottom",
-        offset: [0, 12],
-        className: "stop-tooltip"
-      });
+  // ONLY drop a "You are here" marker on the map when the user ACTUALLY shared their real GPS!
+  if (isStopPreset) {
+    if (youMarker) {
+      map.removeLayer(youMarker);
+      youMarker = null;
+    }
+    riderModeTag.textContent = `Checking: ${label}`;
+    riderModeTag.style.background = "rgba(148, 163, 184, 0.25)";
+    riderModeTag.style.color = "#e2e8f0";
   } else {
-    youMarker.setLatLng([lat, lng]);
-  }
+    const youIcon = L.divIcon({
+      className: "",
+      html: youMarkerHtml,
+      iconSize: [36, 36],
+      iconAnchor: [18, 18]
+    });
 
-  riderModeTag.textContent = isStopPreset ? "Waiting Stop" : "Your Live GPS";
-  riderModeTag.style.background = "rgba(14, 165, 233, 0.25)";
-  riderModeTag.style.color = "#bae6fd";
+    if (!youMarker) {
+      youMarker = L.marker([lat, lng], { icon: youIcon, zIndexOffset: 900 })
+        .addTo(map)
+        .bindTooltip("You are here", {
+          permanent: true,
+          direction: "bottom",
+          offset: [0, 12],
+          className: "stop-tooltip"
+        });
+    } else {
+      youMarker.setLatLng([lat, lng]);
+    }
+
+    riderModeTag.textContent = "Your Live GPS";
+    riderModeTag.style.background = "rgba(14, 165, 233, 0.28)";
+    riderModeTag.style.color = "#bae6fd";
+  }
 
   refreshRiderEta();
   if (latestState) renderTimeline(latestState.stopEtas, latestState.current);
@@ -292,6 +300,17 @@ async function refreshRiderEta() {
     if (!res.ok) return;
     const data = await res.json();
 
+    if (data.busOffline) {
+      riderEtaBig.textContent = "Bus Offline";
+      riderEtaBig.className = "eta-big";
+      riderEtaBig.style.color = "#94a3b8";
+      riderDistText.textContent = "";
+      riderEtaDesc.innerHTML =
+        `The shuttle is not currently sharing a live location. Check back when the bus starts its trip.`;
+      return;
+    }
+
+    riderEtaBig.style.color = "";
     if (data.etaMin === 0) {
       riderEtaBig.textContent = "Arriving now";
       riderEtaBig.className = "eta-big arriving";
@@ -300,7 +319,8 @@ async function refreshRiderEta() {
       riderEtaBig.className = "eta-big";
     }
 
-    riderDistText.textContent = `${data.roadDistanceKm} km by road`;
+    const unitLabel = data.offRoute ? "away" : "by road";
+    riderDistText.textContent = `${data.roadDistanceKm} km ${unitLabel}`;
 
     const turnaroundNote = data.viaTurnaround
       ? ` (bus will turn around at ${data.bus.destination} first)`
@@ -316,24 +336,31 @@ async function refreshRiderEta() {
 }
 
 function renderTimeline(stopEtas, current) {
-  if (!Array.isArray(stopEtas)) return;
+  const isOffline = Boolean(current?.waitingForGps || current?.isOffline);
+  const sourceStops = Array.isArray(stopEtas) && stopEtas.length > 0 ? stopEtas : stops;
+  if (!Array.isArray(sourceStops) || sourceStops.length === 0) return;
 
-  const isForward = current.direction === "forward";
-  timelineDirLabel.textContent = isForward
-    ? "→ Swargate"
-    : "→ Ambedkar Chowk";
+  const isForward = current.direction !== "backward";
+  timelineDirLabel.textContent = isOffline
+    ? "Offline"
+    : isForward
+      ? "→ Swargate"
+      : "→ Ambedkar Chowk";
 
-  const ordered = isForward ? [...stopEtas] : [...stopEtas].reverse();
+  const ordered = isForward ? [...sourceStops] : [...sourceStops].reverse();
 
   routeTimeline.innerHTML = ordered
     .map((stop, idx) => {
-      const isRiderStop =
+      const isSelectedCheck =
         riderLocation &&
         riderLocation.isStopPreset &&
         riderLocation.label === stop.name;
 
+      let itemStatus = isOffline ? "upcoming" : stop.status;
       let etaHtml = "";
-      if (stop.status === "arrived") {
+      if (isOffline) {
+        etaHtml = `<div class="tl-min" style="color:var(--muted);">—</div><div class="tl-km">Offline</div>`;
+      } else if (stop.status === "arrived") {
         etaHtml = `<div class="tl-min">At stop</div><div class="tl-km">Now</div>`;
       } else if (stop.status === "passed") {
         etaHtml = `<div class="tl-min">Passed</div><div class="tl-km">~${formatEta(stop.etaMin)} return</div>`;
@@ -342,12 +369,12 @@ function renderTimeline(stopEtas, current) {
       }
 
       return `
-        <div class="timeline-item ${stop.status}">
-          <div class="timeline-node">${stop.status === "arrived" ? "🚌" : idx + 1}</div>
+        <div class="timeline-item ${itemStatus}">
+          <div class="timeline-node">${!isOffline && stop.status === "arrived" ? "🚌" : idx + 1}</div>
           <div>
             <div class="tl-name">
               ${stop.name}
-              ${isRiderStop ? `<span class="you-tag">You</span>` : ""}
+              ${isSelectedCheck ? `<span class="you-tag">Checking</span>` : ""}
             </div>
             <div class="tl-sub">${stop.subtitle || ""}</div>
           </div>
@@ -358,9 +385,9 @@ function renderTimeline(stopEtas, current) {
     .join("");
 
   // Highlight active stop pin on map (only when real/mock GPS is active)
-  stopEtas.forEach((s) => {
+  sourceStops.forEach((s) => {
     const el = document.getElementById(`pin-${s.id}`);
-    if (el) el.classList.toggle("active", !current.waitingForGps && s.status === "arrived");
+    if (el) el.classList.toggle("active", !isOffline && s.status === "arrived");
   });
 }
 
@@ -568,13 +595,16 @@ optBusLocation.addEventListener("click", () => {
   );
 });
 
-stopBusShareBtn.addEventListener("click", () => {
+stopBusShareBtn.addEventListener("click", async () => {
   if (busWatchId !== null) {
     navigator.geolocation.clearWatch(busWatchId);
     busWatchId = null;
   }
   stopBusShareBtn.style.display = "none";
-  showToast("Stopped broadcasting live bus GPS.");
+  try {
+    await fetch("/api/location/stop", { method: "POST" });
+  } catch {}
+  showToast("Live bus GPS stopped — bus is now hidden for privacy.");
 });
 
 // Share on WhatsApp
