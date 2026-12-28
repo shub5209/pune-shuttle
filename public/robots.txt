@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+
+Sitemap: https://pune-shuttle-tracker.onrender.com/sitemap.xml
