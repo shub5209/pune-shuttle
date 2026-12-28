@@ -435,11 +435,18 @@ app.post("/api/mock/resume", (_req, res) => {
   res.json({ ok: true, mockGps: true });
 });
 
+// Keep the last 10 incoming Traccar requests (for instant live debugging via /api/traccar/debug)
+const recentTraccarLogs = [];
+function logTraccarHit(entry) {
+  recentTraccarLogs.unshift({ at: new Date().toISOString(), ...entry });
+  if (recentTraccarLogs.length > 10) recentTraccarLogs.pop();
+}
+
 // ---------- Traccar Client Endpoint (OsmAnd Protocol + Modern JSON) ----------
-// In Traccar Client app on the locked phone inside the bus:
-//   Server URL:  https://<your-domain>/api/traccar
-//   Device ID:   pune-bus-1  (optional: set TRACCAR_DEVICE_ID env var to lock)
-//   Frequency:   5 to 15 seconds (recommended for live shuttle tracking)
+// Accepts:
+//   - GET  /api/traccar?id=...&lat=...&lon=...
+//   - POST /api/traccar (OsmAnd form OR modern Traccar JSON)
+//   - POST / (in case Traccar Client posts to root URL)
 function handleTraccarUpdate(req, res) {
   const q = { ...(req.query || {}), ...(req.body && typeof req.body === "object" ? req.body : {}) };
 
@@ -448,14 +455,13 @@ function handleTraccarUpdate(req, res) {
   let speedKmh = null;
   let bearing = null;
   let batteryPct = null;
-  let deviceId = q.id || q.device_id || q.deviceid || "";
+  let deviceId = String(q.id || q.device_id || q.deviceid || "").trim();
 
   // Format A: Modern Traccar Client JSON ({ device_id, location: { coords, battery } })
   if (q.location && q.location.coords) {
     const c = q.location.coords;
     lat = Number(c.latitude);
     lng = Number(c.longitude);
-    // Modern Traccar JSON reports speed in m/s when >= 0
     if (c.speed !== undefined && Number(c.speed) >= 0) {
       speedKmh = Number(c.speed) * 3.6;
     }
@@ -471,7 +477,6 @@ function handleTraccarUpdate(req, res) {
     lat = Number(q.lat ?? q.latitude);
     lng = Number(q.lon ?? q.lng ?? q.longitude);
     if (q.speed !== undefined && Number(q.speed) >= 0) {
-      // OsmAnd reports speed in knots (1 knot = 1.852 km/h)
       speedKmh = Number(q.speed) * 1.852;
     }
     if (q.bearing !== undefined && Number(q.bearing) >= 0) {
@@ -482,11 +487,21 @@ function handleTraccarUpdate(req, res) {
     }
   }
 
+  const logEntry = {
+    method: req.method,
+    path: req.path,
+    deviceId: deviceId || "(empty)",
+    keys: Object.keys(q),
+    validCoord: isValidCoord(lat, lng)
+  };
+
   if (TRACCAR_DEVICE_ID && deviceId !== TRACCAR_DEVICE_ID) {
+    logTraccarHit({ ...logEntry, result: "403_device_mismatch", expected: TRACCAR_DEVICE_ID });
     return res.status(403).send("Forbidden: unexpected device ID");
   }
 
   if (!isValidCoord(lat, lng)) {
+    logTraccarHit({ ...logEntry, result: "400_invalid_coord" });
     return res.status(400).send("Bad Request: missing valid lat/lon");
   }
 
@@ -501,12 +516,23 @@ function handleTraccarUpdate(req, res) {
     sharedBy: deviceId ? `Traccar (${deviceId})` : "Traccar Client"
   });
 
-  // Traccar Client expects HTTP 200 to mark the location as sent
+  logTraccarHit({ ...logEntry, result: "200_ok", lat: Number(lat.toFixed(5)), lng: Number(lng.toFixed(5)) });
   return res.status(200).send("OK");
 }
 
 app.get("/api/traccar", handleTraccarUpdate);
 app.post("/api/traccar", handleTraccarUpdate);
+app.post("/", handleTraccarUpdate);
+
+// Debug endpoint: inspect last 10 Traccar requests received by the server
+app.get("/api/traccar/debug", (_req, res) => {
+  res.json({
+    expectedDeviceId: TRACCAR_DEVICE_ID || null,
+    waitingForGps: Boolean(state.current.waitingForGps),
+    count: recentTraccarLogs.length,
+    recent: recentTraccarLogs
+  });
+});
 
 // Public config info (never exposes credentials)
 app.get("/api/traccar/config", (_req, res) => {
