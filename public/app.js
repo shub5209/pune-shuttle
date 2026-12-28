@@ -31,6 +31,7 @@ let traveledLine = null;
 let mapLocked = true;
 let followBus = false;
 let hasAutoFocusedOffRoute = false;
+let hasCenteredOnRider = false;
 
 let latestState = null;
 let riderLocation = null; // { lat, lng, label, isMockStop }
@@ -419,8 +420,15 @@ function applyState(state) {
   latestState = state;
   const { current, stopEtas } = state;
 
-  if (current.waitingForGps) {
-    setBadge("waiting", current.source);
+  if (current.waitingForGps || current.isOffline) {
+    setBadge("offline", current.source);
+    // Immediately clear any stale ETA minutes whenever the bus is offline
+    riderEtaBig.textContent = "Bus Offline";
+    riderEtaBig.className = "eta-big";
+    riderEtaBig.style.color = "#94a3b8";
+    riderDistText.textContent = "";
+    riderEtaDesc.innerHTML =
+      "The shuttle is currently offline. Live arrival time will appear once the bus starts its trip.";
   } else {
     setBadge(current.isMock ? "demo" : "live", current.source);
   }
@@ -489,8 +497,8 @@ function applyState(state) {
   renderTimeline(stopEtas, current);
   updateOffscreenBusButton();
 
-  // Refresh waiting rider ETA smoothly
-  if (riderLocation) {
+  // Refresh waiting rider ETA smoothly only when bus is online
+  if (riderLocation && !current.waitingForGps && !current.isOffline) {
     clearTimeout(etaFetchTimer);
     etaFetchTimer = setTimeout(refreshRiderEta, 200);
   }
@@ -533,12 +541,22 @@ optMyLocation.addEventListener("click", () => {
   }
 
   if (riderWatchId !== null) navigator.geolocation.clearWatch(riderWatchId);
+  hasCenteredOnRider = false;
   showToast("Finding your live location...");
 
   riderWatchId = navigator.geolocation.watchPosition(
     (pos) => {
+      const { latitude, longitude } = pos.coords;
       waitingStopChips.querySelectorAll(".wait-chip").forEach((b) => b.classList.remove("active"));
-      setRiderLocation(pos.coords.latitude, pos.coords.longitude, "your location", false);
+      setRiderLocation(latitude, longitude, "your location", false);
+      if (!hasCenteredOnRider && map) {
+        hasCenteredOnRider = true;
+        followBus = false;
+        followBusBtn.textContent = "Follow Bus";
+        if (mapLocked) applyMapLock(false);
+        map.setView([latitude, longitude], 15, { animate: true });
+        showToast("Showing your live location");
+      }
     },
     (err) => {
       showToast(`Location denied (${err.message}). Pick a waiting stop below.`);
