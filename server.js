@@ -4,6 +4,7 @@ const express = require("express");
 const {
   isValidCoord,
   parseCoordinatesFromText,
+  haversineKm,
   findNearestStop
 } = require("./lib/locationParser");
 const {
@@ -462,7 +463,6 @@ app.get("/api/eta", (req, res) => {
     return res.status(400).json({ error: "Valid lat and lng query params required." });
   }
 
-  const { haversineKm } = require("./lib/locationParser");
   const { index: riderIdx, offRouteKm } = findNearestRouteIndex(lat, lng, routeCoords);
   const nearestStop = findNearestStop(lat, lng, stops);
   const busIsOffline = Boolean(state.current.waitingForGps || state.current.isOffline);
