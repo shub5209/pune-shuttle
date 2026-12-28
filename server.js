@@ -1,0 +1,609 @@
+const fs = require("fs");
+const path = require("path");
+const express = require("express");
+const {
+  isValidCoord,
+  parseCoordinatesFromText,
+  findNearestStop
+} = require("./lib/locationParser");
+const {
+  DEFAULT_CITY_SPEED_KMH,
+  buildCumulativeDistances,
+  findNearestRouteIndex,
+  computeDirectedDistanceKm,
+  buildStopEtas,
+  describeBusStatus,
+  computeBearing
+} = require("./lib/routeEngine");
+
+const app = express();
+const PORT = process.env.PORT || 3000;
+const UPDATE_TOKEN = process.env.UPDATE_TOKEN || "";
+const META_VERIFY_TOKEN = process.env.META_VERIFY_TOKEN || "pune-shuttle-verify";
+// Optional: lock Traccar updates to a specific Device ID set in Traccar Client app.
+const TRACCAR_DEVICE_ID = process.env.TRACCAR_DEVICE_ID || "96917609";
+
+// Traccar server integration (defaulted to user's demo.traccar.org server)
+// Note: port 5055 is the OsmAnd upload/ingest port (where Traccar Client sends GPS).
+// To READ positions back from demo.traccar.org, the REST API runs on port 80
+// (http://demo.traccar.org/api/positions) and requires Traccar account credentials.
+const TRACCAR_INGEST_URL = process.env.TRACCAR_INGEST_URL || "http://demo.traccar.org:5055";
+const TRACCAR_API_URL = (process.env.TRACCAR_API_URL || "http://demo.traccar.org").replace(/\/+$/, "");
+const TRACCAR_EMAIL = process.env.TRACCAR_EMAIL || "";
+const TRACCAR_PASSWORD = process.env.TRACCAR_PASSWORD || "";
+const TRACCAR_POLL_MS = Number(process.env.TRACCAR_POLL_MS) || 5000;
+
+// =========================================================================
+// MOCK LIVE GPS MODE (FOR DEMO / TESTING BEFORE ACTUAL BUS GPS IS CONNECTED)
+// TODO: Set USE_MOCK_GPS = false (or env MOCK_GPS=false) once the real bus
+//       companion starts sharing their live location via WhatsApp or GPS.
+// =========================================================================
+const USE_MOCK_GPS = process.env.MOCK_GPS !== "false";
+const MOCK_TICK_MS = 1800; // Moves the shuttle along the real road every 1.8s
+const AVG_SPEED_KMH = Number(process.env.AVG_SPEED_KMH) || DEFAULT_CITY_SPEED_KMH;
+
+const DATA_DIR = path.join(__dirname, "data");
+const STOPS_FILE = path.join(DATA_DIR, "stops.json");
+const ROUTE_FILE = path.join(DATA_DIR, "route.json");
+const MAX_HISTORY = 40;
+
+// Middleware
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
+app.use(express.static(path.join(__dirname, "public")));
+
+// Load stops & real road route geometry (fetched via OSRM)
+function loadJson(filePath, fallback) {
+  try {
+    return JSON.parse(fs.readFileSync(filePath, "utf8"));
+  } catch (err) {
+    console.error(`Failed to load ${path.basename(filePath)}:`, err.message);
+    return fallback;
+  }
+}
+
+const rawStops = loadJson(STOPS_FILE, []);
+const routeData = loadJson(ROUTE_FILE, {
+  distanceKm: 6.45,
+  durationMin: 21.5,
+  coordinates: rawStops.map((s) => [s.lat, s.lng])
+});
+
+const routeCoords = routeData.coordinates || [];
+const cumDist = buildCumulativeDistances(routeCoords);
+
+// Attach each stop to its nearest waypoint index along the real road polyline
+const stops = rawStops.map((stop) => {
+  const { index } = findNearestRouteIndex(stop.lat, stop.lng, routeCoords);
+  return { ...stop, routeIndex: index };
+});
+
+// Live shuttle state
+let mockActive = USE_MOCK_GPS;
+let routeIdx = 0;
+let direction = "forward"; // "forward" (Ambedkar Chowk -> Swargate) | "backward"
+let state = buildStatePayload({
+  lat: routeCoords[0]?.[0] ?? 18.489,
+  lng: routeCoords[0]?.[1] ?? 73.822,
+  routeIndex: 0,
+  direction: "forward",
+  bearing: 90,
+  speedKmh: AVG_SPEED_KMH,
+  source: mockActive ? "mock-gps" : "initial",
+  sharedBy: mockActive ? "Mock Bus GPS (Demo)" : "System",
+  isMock: mockActive,
+  history: [{ lat: routeCoords[0]?.[0] ?? 18.489, lng: routeCoords[0]?.[1] ?? 73.822 }]
+});
+
+function buildStatePayload({
+  lat,
+  lng,
+  routeIndex,
+  direction: dir,
+  bearing,
+  speedKmh,
+  batteryPct,
+  deviceId,
+  source,
+  sharedBy,
+  isMock,
+  history
+}) {
+  const now = new Date().toISOString();
+  const nearestStop = findNearestStop(lat, lng, stops);
+  const stopEtas = buildStopEtas(routeIndex, dir, stops, cumDist, AVG_SPEED_KMH);
+  const status = describeBusStatus(routeIndex, dir, stopEtas, stops);
+
+  return {
+    current: {
+      lat: Number(lat.toFixed(6)),
+      lng: Number(lng.toFixed(6)),
+      routeIndex,
+      direction: dir,
+      bearing: Math.round(bearing || 0),
+      speedKmh: Number((speedKmh ?? AVG_SPEED_KMH).toFixed(1)),
+      batteryPct: typeof batteryPct === "number" ? Math.round(batteryPct) : null,
+      deviceId: deviceId || null,
+      source,
+      sharedBy,
+      isMock: Boolean(isMock),
+      headline: status.headline,
+      detail: status.detail,
+      destination: status.destination,
+      nearestStop,
+      updatedAt: now
+    },
+    stopEtas,
+    history
+  };
+}
+
+// Connected Server-Sent Events (SSE) clients
+const sseClients = new Set();
+
+function broadcastState() {
+  const payload = `data: ${JSON.stringify(state)}\n\n`;
+  for (const res of sseClients) {
+    res.write(payload);
+  }
+}
+
+function checkAuth(req) {
+  if (!UPDATE_TOKEN) return true;
+  const headerToken = req.headers["x-update-token"];
+  const bearer = (req.headers.authorization || "").replace(/^Bearer\s+/i, "");
+  const queryToken = req.query.token;
+  return (
+    headerToken === UPDATE_TOKEN ||
+    bearer === UPDATE_TOKEN ||
+    queryToken === UPDATE_TOKEN
+  );
+}
+
+/**
+ * Update the bus location from a real source (WhatsApp webhook or live GPS).
+ * Automatically pauses Mock GPS mode once real coordinates arrive.
+ */
+function updateRealBusLocation({ lat, lng, source, sharedBy, speedKmh, bearing, batteryPct, deviceId }) {
+  // Real bus data takes over from mock GPS immediately
+  mockActive = false;
+
+  const prevLat = state.current.lat;
+  const prevLng = state.current.lng;
+  const prevIdx = state.current.routeIndex;
+
+  const { index: nextIdx } = findNearestRouteIndex(lat, lng, routeCoords);
+  if (nextIdx > prevIdx) direction = "forward";
+  else if (nextIdx < prevIdx) direction = "backward";
+
+  routeIdx = nextIdx;
+  const computedBearing =
+    typeof bearing === "number" && Number.isFinite(bearing)
+      ? bearing
+      : computeBearing(prevLat, prevLng, lat, lng);
+  const nextHistory = [
+    ...state.history.slice(-(MAX_HISTORY - 1)),
+    { lat: Number(lat.toFixed(6)), lng: Number(lng.toFixed(6)) }
+  ];
+
+  state = buildStatePayload({
+    lat,
+    lng,
+    routeIndex: nextIdx,
+    direction,
+    bearing: computedBearing,
+    speedKmh: typeof speedKmh === "number" && Number.isFinite(speedKmh) ? speedKmh : AVG_SPEED_KMH,
+    batteryPct: typeof batteryPct === "number" && Number.isFinite(batteryPct) ? batteryPct : null,
+    deviceId: deviceId || null,
+    source: source || "live-gps",
+    sharedBy: (sharedBy || "Bus Phone").slice(0, 60),
+    isMock: false,
+    history: nextHistory
+  });
+
+  broadcastState();
+  return state.current;
+}
+
+// =========================================================================
+// MOCK LIVE GPS LOOP — Moves shuttle smoothly along real Pune road path
+// TODO: Replace this mock loop with your actual bus companion's live
+//       location feed (WhatsApp webhook or dedicated phone GPS stream).
+// =========================================================================
+let mockTimer = null;
+function startMockGpsLoop() {
+  if (mockTimer || routeCoords.length < 2) return;
+  mockTimer = setInterval(() => {
+    if (!mockActive) return;
+
+    const step = direction === "forward" ? 2 : -2;
+    let nextIdx = routeIdx + step;
+
+    if (nextIdx >= routeCoords.length - 1) {
+      nextIdx = routeCoords.length - 1;
+      direction = "backward";
+    } else if (nextIdx <= 0) {
+      nextIdx = 0;
+      direction = "forward";
+    }
+
+    const [prevLat, prevLng] = routeCoords[routeIdx];
+    const [lat, lng] = routeCoords[nextIdx];
+    const bearing = computeBearing(prevLat, prevLng, lat, lng);
+    routeIdx = nextIdx;
+
+    const nextHistory = [
+      ...state.history.slice(-(MAX_HISTORY - 1)),
+      { lat, lng }
+    ];
+
+    state = buildStatePayload({
+      lat,
+      lng,
+      routeIndex: routeIdx,
+      direction,
+      bearing,
+      speedKmh: AVG_SPEED_KMH,
+      source: "mock-gps",
+      sharedBy: "Mock Bus GPS (Demo)",
+      isMock: true,
+      history: nextHistory
+    });
+
+    broadcastState();
+  }, MOCK_TICK_MS);
+}
+
+if (USE_MOCK_GPS) {
+  startMockGpsLoop();
+}
+
+// ---------- API Routes ----------
+
+app.get("/api/health", (_req, res) => {
+  res.json({
+    ok: true,
+    clients: sseClients.size,
+    stops: stops.length,
+    routePoints: routeCoords.length,
+    mockGps: mockActive
+  });
+});
+
+app.get("/api/route", (_req, res) => {
+  res.json({
+    distanceKm: Number((cumDist[cumDist.length - 1] || 0).toFixed(2)),
+    avgSpeedKmh: AVG_SPEED_KMH,
+    estimatedFullTripMin: Math.round(((cumDist[cumDist.length - 1] || 0) / AVG_SPEED_KMH) * 60),
+    stops,
+    coordinates: routeCoords
+  });
+});
+
+app.get("/api/stops", (_req, res) => {
+  res.json({ stops });
+});
+
+app.get("/api/location", (_req, res) => {
+  res.json(state);
+});
+
+// Compute ETA from current bus position to ANY rider's location (lat, lng)
+app.get("/api/eta", (req, res) => {
+  const lat = Number(req.query.lat);
+  const lng = Number(req.query.lng);
+  if (!isValidCoord(lat, lng)) {
+    return res.status(400).json({ error: "Valid lat and lng query params required." });
+  }
+
+  const { index: riderIdx, offRouteKm } = findNearestRouteIndex(lat, lng, routeCoords);
+  const { km, viaTurnaround } = computeDirectedDistanceKm(
+    state.current.routeIndex,
+    riderIdx,
+    state.current.direction,
+    cumDist
+  );
+  const roadKm = Number(Math.max(0, km).toFixed(2));
+  const busToRouteMin = (roadKm / AVG_SPEED_KMH) * 60;
+  const etaMin = roadKm <= 0.12 ? 0 : Math.max(1, Math.round(busToRouteMin));
+  const nearestStop = findNearestStop(lat, lng, stops);
+
+  return res.json({
+    rider: { lat, lng, nearestRouteIndex: riderIdx, offRouteKm, nearestStop },
+    bus: {
+      lat: state.current.lat,
+      lng: state.current.lng,
+      headline: state.current.headline,
+      direction: state.current.direction,
+      destination: state.current.destination
+    },
+    etaMin,
+    roadDistanceKm: roadKm,
+    viaTurnaround
+  });
+});
+
+// Real-time SSE stream for watchers
+app.get("/api/stream", (req, res) => {
+  res.setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-cache");
+  res.setHeader("Connection", "keep-alive");
+  res.flushHeaders?.();
+
+  res.write(`data: ${JSON.stringify(state)}\n\n`);
+  sseClients.add(res);
+
+  const ping = setInterval(() => {
+    res.write(": ping\n\n");
+  }, 25000);
+
+  req.on("close", () => {
+    clearInterval(ping);
+    sseClients.delete(res);
+  });
+});
+
+// Update endpoint for live bus GPS (or WhatsApp companion)
+// TODO: Point your bus companion's location sharing script / app here.
+app.post("/api/location", (req, res) => {
+  if (!checkAuth(req)) {
+    return res.status(401).json({ error: "Unauthorized: invalid update token" });
+  }
+
+  let lat = req.body.lat !== undefined ? Number(req.body.lat) : NaN;
+  let lng = req.body.lng !== undefined ? Number(req.body.lng) : NaN;
+  const whatsappText = req.body.whatsappText || req.body.text || "";
+
+  if (!isValidCoord(lat, lng) && whatsappText) {
+    const parsed = parseCoordinatesFromText(whatsappText);
+    if (parsed) {
+      lat = parsed.lat;
+      lng = parsed.lng;
+    }
+  }
+
+  if (!isValidCoord(lat, lng)) {
+    return res.status(400).json({ error: "Valid lat/lng coordinates required." });
+  }
+
+  const current = updateRealBusLocation({
+    lat,
+    lng,
+    source: req.body.source || "live-gps",
+    sharedBy: req.body.sharedBy || "Bus Companion"
+  });
+
+  return res.json({ ok: true, current });
+});
+
+// Re-enable mock GPS simulation
+app.post("/api/mock/resume", (_req, res) => {
+  mockActive = true;
+  startMockGpsLoop();
+  res.json({ ok: true, mockGps: true });
+});
+
+// ---------- Traccar Client Endpoint (OsmAnd Protocol + Modern JSON) ----------
+// In Traccar Client app on the locked phone inside the bus:
+//   Server URL:  https://<your-domain>/api/traccar
+//   Device ID:   pune-bus-1  (optional: set TRACCAR_DEVICE_ID env var to lock)
+//   Frequency:   5 to 15 seconds (recommended for live shuttle tracking)
+function handleTraccarUpdate(req, res) {
+  const q = { ...(req.query || {}), ...(req.body && typeof req.body === "object" ? req.body : {}) };
+
+  let lat = NaN;
+  let lng = NaN;
+  let speedKmh = null;
+  let bearing = null;
+  let batteryPct = null;
+  let deviceId = q.id || q.device_id || q.deviceid || "";
+
+  // Format A: Modern Traccar Client JSON ({ device_id, location: { coords, battery } })
+  if (q.location && q.location.coords) {
+    const c = q.location.coords;
+    lat = Number(c.latitude);
+    lng = Number(c.longitude);
+    // Modern Traccar JSON reports speed in m/s when >= 0
+    if (c.speed !== undefined && Number(c.speed) >= 0) {
+      speedKmh = Number(c.speed) * 3.6;
+    }
+    if (c.heading !== undefined && Number(c.heading) >= 0) {
+      bearing = Number(c.heading);
+    }
+    if (q.location.battery && q.location.battery.level !== undefined) {
+      const lvl = Number(q.location.battery.level);
+      batteryPct = lvl <= 1 ? lvl * 100 : lvl;
+    }
+  } else {
+    // Format B: Classic OsmAnd protocol (?id=...&lat=...&lon=...&speed=knots&bearing=...&batt=...)
+    lat = Number(q.lat ?? q.latitude);
+    lng = Number(q.lon ?? q.lng ?? q.longitude);
+    if (q.speed !== undefined && Number(q.speed) >= 0) {
+      // OsmAnd reports speed in knots (1 knot = 1.852 km/h)
+      speedKmh = Number(q.speed) * 1.852;
+    }
+    if (q.bearing !== undefined && Number(q.bearing) >= 0) {
+      bearing = Number(q.bearing);
+    }
+    if (q.batt !== undefined && q.batt !== "") {
+      batteryPct = Number(q.batt);
+    }
+  }
+
+  if (TRACCAR_DEVICE_ID && deviceId !== TRACCAR_DEVICE_ID) {
+    return res.status(403).send("Forbidden: unexpected device ID");
+  }
+
+  if (!isValidCoord(lat, lng)) {
+    return res.status(400).send("Bad Request: missing valid lat/lon");
+  }
+
+  updateRealBusLocation({
+    lat,
+    lng,
+    speedKmh,
+    bearing,
+    batteryPct,
+    deviceId: deviceId || "traccar-bus",
+    source: "traccar",
+    sharedBy: deviceId ? `Traccar (${deviceId})` : "Traccar Client"
+  });
+
+  // Traccar Client expects HTTP 200 to mark the location as sent
+  return res.status(200).send("OK");
+}
+
+app.get("/api/traccar", handleTraccarUpdate);
+app.post("/api/traccar", handleTraccarUpdate);
+
+// Public config info (never exposes credentials)
+app.get("/api/traccar/config", (_req, res) => {
+  res.json({
+    ingestUrl: TRACCAR_INGEST_URL,
+    apiUrl: TRACCAR_API_URL,
+    deviceId: TRACCAR_DEVICE_ID || null,
+    pollingEnabled: Boolean(TRACCAR_EMAIL && TRACCAR_PASSWORD),
+    pollIntervalMs: TRACCAR_POLL_MS
+  });
+});
+
+// Optional: Poll Traccar server REST API (e.g. http://demo.traccar.org/api/positions)
+// Active automatically when TRACCAR_EMAIL & TRACCAR_PASSWORD are set in environment.
+let traccarPollTimer = null;
+async function pollTraccarServer() {
+  if (!TRACCAR_EMAIL || !TRACCAR_PASSWORD) return;
+  try {
+    const auth = Buffer.from(`${TRACCAR_EMAIL}:${TRACCAR_PASSWORD}`).toString("base64");
+    const headers = { Authorization: `Basic ${auth}`, Accept: "application/json" };
+
+    // Resolve numeric device ID from uniqueId if TRACCAR_DEVICE_ID is set
+    let deviceParam = "";
+    if (TRACCAR_DEVICE_ID) {
+      const devRes = await fetch(
+        `${TRACCAR_API_URL}/api/devices?uniqueId=${encodeURIComponent(TRACCAR_DEVICE_ID)}`,
+        { headers }
+      );
+      if (devRes.ok) {
+        const devices = await devRes.json();
+        if (Array.isArray(devices) && devices[0]?.id !== undefined) {
+          deviceParam = `?deviceId=${encodeURIComponent(devices[0].id)}`;
+        }
+      }
+    }
+
+    const posRes = await fetch(`${TRACCAR_API_URL}/api/positions${deviceParam}`, { headers });
+    if (!posRes.ok) {
+      console.warn("Traccar API poll HTTP", posRes.status);
+      return;
+    }
+
+    const positions = await posRes.json();
+    const latest = Array.isArray(positions) ? positions[positions.length - 1] : null;
+    if (!latest || !isValidCoord(Number(latest.latitude), Number(latest.longitude))) return;
+
+    const speedKmh =
+      typeof latest.speed === "number" && Number.isFinite(latest.speed)
+        ? latest.speed * 1.852 // Traccar API speed is in knots
+        : null;
+    const batteryPct =
+      latest.attributes && typeof latest.attributes.batteryLevel === "number"
+        ? latest.attributes.batteryLevel
+        : null;
+
+    updateRealBusLocation({
+      lat: Number(latest.latitude),
+      lng: Number(latest.longitude),
+      speedKmh,
+      bearing: typeof latest.course === "number" ? latest.course : null,
+      batteryPct,
+      deviceId: TRACCAR_DEVICE_ID || String(latest.deviceId || "traccar-bus"),
+      source: "traccar",
+      sharedBy: `Traccar (${TRACCAR_DEVICE_ID || latest.deviceId})`
+    });
+  } catch (err) {
+    console.warn("Traccar poll error:", err.message);
+  }
+}
+
+if (TRACCAR_EMAIL && TRACCAR_PASSWORD) {
+  console.log(`Traccar polling enabled for ${TRACCAR_API_URL} every ${TRACCAR_POLL_MS}ms`);
+  pollTraccarServer();
+  traccarPollTimer = setInterval(pollTraccarServer, TRACCAR_POLL_MS);
+}
+
+// ---------- WhatsApp Webhook (Twilio Sandbox / Business) ----------
+// Ready for automatic live location updates from the person inside the bus.
+app.post("/api/webhook/whatsapp", (req, res) => {
+  const { Latitude, Longitude, Body, ProfileName, From } = req.body || {};
+
+  let coords = null;
+  if (Latitude !== undefined && Longitude !== undefined) {
+    const lat = parseFloat(Latitude);
+    const lng = parseFloat(Longitude);
+    if (isValidCoord(lat, lng)) coords = { lat, lng };
+  }
+  if (!coords && Body) coords = parseCoordinatesFromText(Body);
+
+  res.type("text/xml");
+  if (!coords) {
+    return res.send(
+      `<Response><Message>Pune Shuttle: Please share your Live Location pin to update the bus.</Message></Response>`
+    );
+  }
+
+  const current = updateRealBusLocation({
+    lat: coords.lat,
+    lng: coords.lng,
+    source: "whatsapp",
+    sharedBy: ProfileName || From || "Bus Companion"
+  });
+
+  return res.send(
+    `<Response><Message>Shuttle updated: ${current.headline} (${current.detail})</Message></Response>`
+  );
+});
+
+// ---------- WhatsApp Webhook (Meta Cloud API) ----------
+app.get("/api/webhook/whatsapp/meta", (req, res) => {
+  const mode = req.query["hub.mode"];
+  const token = req.query["hub.verify_token"];
+  const challenge = req.query["hub.challenge"];
+  if (mode === "subscribe" && token === META_VERIFY_TOKEN) {
+    return res.status(200).send(challenge);
+  }
+  return res.sendStatus(403);
+});
+
+app.post("/api/webhook/whatsapp/meta", (req, res) => {
+  const entries = req.body?.entry || [];
+  let updated = false;
+
+  for (const entry of entries) {
+    for (const change of entry.changes || []) {
+      const value = change.value || {};
+      const senderName = value.contacts?.[0]?.profile?.name || "Bus Companion";
+      for (const msg of value.messages || []) {
+        if (msg.type === "location" && msg.location) {
+          const lat = parseFloat(msg.location.latitude);
+          const lng = parseFloat(msg.location.longitude);
+          if (isValidCoord(lat, lng)) {
+            updateRealBusLocation({ lat, lng, source: "whatsapp", sharedBy: senderName });
+            updated = true;
+          }
+        } else if (msg.type === "text" && msg.text?.body) {
+          const parsed = parseCoordinatesFromText(msg.text.body);
+          if (parsed) {
+            updateRealBusLocation({ lat: parsed.lat, lng: parsed.lng, source: "whatsapp", sharedBy: senderName });
+            updated = true;
+          }
+        }
+      }
+    }
+  }
+
+  res.status(200).json({ received: true, updated });
+});
+
+app.listen(PORT, () => {
+  console.log(`Pune Shuttle Tracker running on http://localhost:${PORT} (mockGPS=${mockActive})`);
+});
