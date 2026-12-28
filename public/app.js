@@ -26,7 +26,6 @@ let routeCoords = [];
 let stops = [];
 let busMarker = null;
 let youMarker = null;
-let stopMarkers = {};
 let traveledLine = null;
 let guidanceLine = null;
 let mapLocked = true;
@@ -51,6 +50,8 @@ const followBusBtn = document.getElementById("followBusBtn");
 const stopBusShareBtn = document.getElementById("stopBusShareBtn");
 const locateBusOffscreenBtn = document.getElementById("locateBusOffscreenBtn");
 const locateBusOffscreenText = document.getElementById("locateBusOffscreenText");
+const mapSkeleton = document.getElementById("mapSkeleton");
+const appShell = document.getElementById("appShell");
 
 const hudHeadline = document.getElementById("hudHeadline");
 const hudDetail = document.getElementById("hudDetail");
@@ -203,7 +204,7 @@ function initMap(routePayload) {
       iconAnchor: [14, 14]
     });
 
-    const marker = L.marker([stop.lat, stop.lng], { icon, zIndexOffset: 200 })
+    L.marker([stop.lat, stop.lng], { icon, zIndexOffset: 200 })
       .addTo(map)
       .bindTooltip(stop.name, {
         permanent: true,
@@ -211,7 +212,6 @@ function initMap(routePayload) {
         offset: [0, -16],
         className: "stop-tooltip"
       });
-    stopMarkers[stop.id] = marker;
   });
 
   // Live Shuttle Bus Marker
@@ -726,9 +726,13 @@ async function boot() {
 
     initMap(routePayload);
     applyState(locPayload);
+    if (mapSkeleton) mapSkeleton.classList.add("hidden");
+    if (appShell) appShell.classList.remove("is-loading");
     connectStream();
   } catch (err) {
     console.error("Boot error:", err);
+    if (mapSkeleton) mapSkeleton.classList.add("hidden");
+    if (appShell) appShell.classList.remove("is-loading");
     setBadge("offline");
     hudHeadline.textContent = "Unable to connect";
   }
