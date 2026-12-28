@@ -1,24 +1,25 @@
 :root {
-  --bg: #f1f5f9;
+  /* Senior Transit Design System — Slate + Deep Indigo + Signal Amber */
+  --bg: #f8fafc;
   --surface: #ffffff;
-  --surface-2: #f8fafc;
+  --surface-2: #f1f5f9;
   --text: #0f172a;
   --muted: #64748b;
   --border: #e2e8f0;
   --primary: #ea580c;
   --primary-dark: #c2410c;
   --primary-soft: #fff7ed;
-  --route: #2563eb;
-  --route-dark: #1d4ed8;
-  --live: #16a34a;
-  --live-soft: #dcfce7;
-  --demo: #7c3aed;
-  --demo-soft: #f3e8ff;
+  --route: #4338ca;
+  --route-dark: #312e81;
+  --live: #059669;
+  --live-soft: #ecfdf5;
+  --demo: #6d28d9;
+  --demo-soft: #f5f3ff;
   --you: #0284c7;
   --you-soft: #e0f2fe;
   --danger: #dc2626;
-  --shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.06);
-  --shadow-md: 0 10px 30px rgba(15, 23, 42, 0.1);
+  --shadow-sm: 0 2px 10px rgba(15, 23, 42, 0.05);
+  --shadow-md: 0 12px 32px rgba(15, 23, 42, 0.09);
   --radius: 18px;
 }
 
@@ -441,9 +442,9 @@ body {
 
 /* Your ETA Spotlight Card */
 .eta-card {
-  background: linear-gradient(145deg, #0f172a, #1e293b);
+  background: linear-gradient(145deg, #1e1b4b 0%, #0f172a 100%);
   color: #fff;
-  border: none;
+  border: 1px solid rgba(255, 255, 255, 0.08);
   box-shadow: var(--shadow-md);
 }
 
