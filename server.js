@@ -34,17 +34,18 @@ const TRACCAR_PASSWORD = process.env.TRACCAR_PASSWORD || "";
 const TRACCAR_POLL_MS = Number(process.env.TRACCAR_POLL_MS) || 5000;
 
 // =========================================================================
-// MOCK LIVE GPS MODE (FOR DEMO / TESTING BEFORE ACTUAL BUS GPS IS CONNECTED)
-// TODO: Set USE_MOCK_GPS = false (or env MOCK_GPS=false) once the real bus
-//       companion starts sharing their live location via WhatsApp or GPS.
+// MOCK LIVE GPS MODE — OFF by default so real live locations (from browser
+// GPS on Android/iOS or Traccar Client) are shown accurately anywhere.
+// Set env MOCK_GPS=true only if you want demo simulation on the Pune route.
 // =========================================================================
-const USE_MOCK_GPS = process.env.MOCK_GPS !== "false";
-const MOCK_TICK_MS = 1800; // Moves the shuttle along the real road every 1.8s
+const USE_MOCK_GPS = process.env.MOCK_GPS === "true";
+const MOCK_TICK_MS = 1800;
 const AVG_SPEED_KMH = Number(process.env.AVG_SPEED_KMH) || DEFAULT_CITY_SPEED_KMH;
 
 const DATA_DIR = path.join(__dirname, "data");
 const STOPS_FILE = path.join(DATA_DIR, "stops.json");
 const ROUTE_FILE = path.join(DATA_DIR, "route.json");
+const STATE_FILE = path.join(DATA_DIR, "location.json");
 const MAX_HISTORY = 40;
 
 // Middleware
@@ -78,21 +79,47 @@ const stops = rawStops.map((stop) => {
   return { ...stop, routeIndex: index };
 });
 
+// Save & load last real bus location so refreshes / new viewers see it immediately
+function savePersistedState(nextState) {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(STATE_FILE, JSON.stringify(nextState, null, 2));
+  } catch (err) {
+    console.warn("Could not save location.json:", err.message);
+  }
+}
+
+function loadPersistedState() {
+  try {
+    if (fs.existsSync(STATE_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(STATE_FILE, "utf8"));
+      if (parsed && parsed.current && isValidCoord(parsed.current.lat, parsed.current.lng)) {
+        return parsed;
+      }
+    }
+  } catch (err) {
+    console.warn("Could not load location.json:", err.message);
+  }
+  return null;
+}
+
 // Live shuttle state
 let mockActive = USE_MOCK_GPS;
 let routeIdx = 0;
 let direction = "forward"; // "forward" (Ambedkar Chowk -> Swargate) | "backward"
-let state = buildStatePayload({
+const savedState = !mockActive ? loadPersistedState() : null;
+let state = savedState || buildStatePayload({
   lat: routeCoords[0]?.[0] ?? 18.489,
   lng: routeCoords[0]?.[1] ?? 73.822,
   routeIndex: 0,
   direction: "forward",
   bearing: 90,
-  speedKmh: AVG_SPEED_KMH,
-  source: mockActive ? "mock-gps" : "initial",
-  sharedBy: mockActive ? "Mock Bus GPS (Demo)" : "System",
+  speedKmh: mockActive ? AVG_SPEED_KMH : 0,
+  source: mockActive ? "mock-gps" : "waiting",
+  sharedBy: mockActive ? "Mock Bus GPS (Demo)" : "Waiting for live GPS",
   isMock: mockActive,
-  history: [{ lat: routeCoords[0]?.[0] ?? 18.489, lng: routeCoords[0]?.[1] ?? 73.822 }]
+  waitingForGps: !mockActive,
+  history: []
 });
 
 function buildStatePayload({
@@ -107,12 +134,30 @@ function buildStatePayload({
   source,
   sharedBy,
   isMock,
+  waitingForGps,
+  offRouteKm,
   history
 }) {
   const now = new Date().toISOString();
   const nearestStop = findNearestStop(lat, lng, stops);
   const stopEtas = buildStopEtas(routeIndex, dir, stops, cumDist, AVG_SPEED_KMH);
-  const status = describeBusStatus(routeIndex, dir, stopEtas, stops);
+  const routeCheck =
+    typeof offRouteKm === "number" ? offRouteKm : findNearestRouteIndex(lat, lng, routeCoords).offRouteKm;
+
+  let status = describeBusStatus(routeIndex, dir, stopEtas, stops);
+  if (waitingForGps) {
+    status = {
+      headline: "Waiting for live bus location",
+      detail: "Share Location (I'm on the Bus) or start Traccar Client",
+      destination: stops[stops.length - 1]?.name || "Swargate"
+    };
+  } else if (routeCheck > 2) {
+    status = {
+      headline: `Live GPS (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
+      detail: `${routeCheck.toFixed(1)} km from Pune shuttle route`,
+      destination: stops[stops.length - 1]?.name || "Swargate"
+    };
+  }
 
   return {
     current: {
@@ -121,12 +166,14 @@ function buildStatePayload({
       routeIndex,
       direction: dir,
       bearing: Math.round(bearing || 0),
-      speedKmh: Number((speedKmh ?? AVG_SPEED_KMH).toFixed(1)),
+      speedKmh: Number((speedKmh ?? 0).toFixed(1)),
       batteryPct: typeof batteryPct === "number" ? Math.round(batteryPct) : null,
       deviceId: deviceId || null,
       source,
       sharedBy,
       isMock: Boolean(isMock),
+      waitingForGps: Boolean(waitingForGps),
+      offRouteKm: Number(routeCheck.toFixed(2)),
       headline: status.headline,
       detail: status.detail,
       destination: status.destination,
@@ -172,7 +219,7 @@ function updateRealBusLocation({ lat, lng, source, sharedBy, speedKmh, bearing, 
   const prevLng = state.current.lng;
   const prevIdx = state.current.routeIndex;
 
-  const { index: nextIdx } = findNearestRouteIndex(lat, lng, routeCoords);
+  const { index: nextIdx, offRouteKm } = findNearestRouteIndex(lat, lng, routeCoords);
   if (nextIdx > prevIdx) direction = "forward";
   else if (nextIdx < prevIdx) direction = "backward";
 
@@ -192,15 +239,18 @@ function updateRealBusLocation({ lat, lng, source, sharedBy, speedKmh, bearing, 
     routeIndex: nextIdx,
     direction,
     bearing: computedBearing,
-    speedKmh: typeof speedKmh === "number" && Number.isFinite(speedKmh) ? speedKmh : AVG_SPEED_KMH,
+    speedKmh: typeof speedKmh === "number" && Number.isFinite(speedKmh) ? speedKmh : 0,
     batteryPct: typeof batteryPct === "number" && Number.isFinite(batteryPct) ? batteryPct : null,
     deviceId: deviceId || null,
     source: source || "live-gps",
     sharedBy: (sharedBy || "Bus Phone").slice(0, 60),
     isMock: false,
+    waitingForGps: false,
+    offRouteKm,
     history: nextHistory
   });
 
+  savePersistedState(state);
   broadcastState();
   return state.current;
 }
@@ -369,6 +419,8 @@ app.post("/api/location", (req, res) => {
   const current = updateRealBusLocation({
     lat,
     lng,
+    speedKmh: req.body.speedKmh !== undefined ? Number(req.body.speedKmh) : null,
+    bearing: req.body.bearing !== undefined ? Number(req.body.bearing) : null,
     source: req.body.source || "live-gps",
     sharedBy: req.body.sharedBy || "Bus Companion"
   });
