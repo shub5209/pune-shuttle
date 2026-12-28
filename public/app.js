@@ -28,6 +28,7 @@ let busMarker = null;
 let youMarker = null;
 let stopMarkers = {};
 let traveledLine = null;
+let guidanceLine = null;
 let mapLocked = true;
 let followBus = false;
 let hasAutoFocusedOffRoute = false;
@@ -261,6 +262,10 @@ function setRiderLocation(lat, lng, label, isStopPreset = false) {
       map.removeLayer(youMarker);
       youMarker = null;
     }
+    if (guidanceLine) {
+      map.removeLayer(guidanceLine);
+      guidanceLine = null;
+    }
     riderModeTag.textContent = `Checking: ${label}`;
     riderModeTag.style.background = "rgba(148, 163, 184, 0.25)";
     riderModeTag.style.color = "#e2e8f0";
@@ -301,7 +306,49 @@ async function refreshRiderEta() {
     if (!res.ok) return;
     const data = await res.json();
 
+    if (data.riderOutsideRoute && data.guidance) {
+      const g = data.guidance;
+      const modeWord = g.travelMode === "walk" ? "walk" : "drive";
+      const distLabel = g.distanceKm < 1 ? `${Math.round(g.distanceKm * 1000)} m` : `${g.distanceKm} km`;
+      const offlineNote = data.busOffline ? " (Shuttle is currently offline.)" : "";
+
+      riderEtaBig.textContent = `~${formatEta(g.etaMin)} ${modeWord}`;
+      riderEtaBig.className = "eta-big";
+      riderEtaBig.style.color = "#fbbf24";
+      riderDistText.textContent = `${distLabel} to stop`;
+      riderModeTag.textContent = "Reach Nearest Stop";
+      riderModeTag.style.background = "rgba(251, 191, 36, 0.22)";
+      riderModeTag.style.color = "#fde68a";
+
+      riderEtaDesc.innerHTML =
+        `You are outside the shuttle route. Head to <strong>${g.targetStop.name}</strong> (~${formatEta(g.etaMin)} ${modeWord} • ${distLabel}) to catch the bus.${offlineNote}
+        <a class="directions-btn" href="${g.googleMapsUrl}" target="_blank" rel="noopener">Get Directions to ${g.targetStop.name} →</a>`;
+
+      // Draw a subtle dashed sky-blue line from rider's location to the nearest route stop
+      if (map && riderLocation && !riderLocation.isStopPreset) {
+        const linePts = [
+          [riderLocation.lat, riderLocation.lng],
+          [g.targetStop.lat, g.targetStop.lng]
+        ];
+        if (!guidanceLine) {
+          guidanceLine = L.polyline(linePts, {
+            color: "#0ea5e9",
+            weight: 3.5,
+            opacity: 0.85,
+            dashArray: "7, 9"
+          }).addTo(map);
+        } else {
+          guidanceLine.setLatLngs(linePts);
+        }
+      }
+      return;
+    }
+
     if (data.busOffline) {
+      if (guidanceLine) {
+        map.removeLayer(guidanceLine);
+        guidanceLine = null;
+      }
       riderEtaBig.textContent = "Bus Offline";
       riderEtaBig.className = "eta-big";
       riderEtaBig.style.color = "#94a3b8";
@@ -311,15 +358,10 @@ async function refreshRiderEta() {
       return;
     }
 
-    if (data.riderOutsideRoute) {
-      const stopName = data.rider?.nearestStop?.name || "the Pune route";
-      riderEtaBig.textContent = "Outside Route";
-      riderEtaBig.className = "eta-big";
-      riderEtaBig.style.color = "#fbbf24";
-      riderDistText.textContent = `${Math.round(data.roadDistanceKm)} km away`;
-      riderEtaDesc.innerHTML =
-        `You are currently outside the Pune shuttle corridor (nearest stop: <strong>${stopName}</strong>). Tap any stop below to check its ETA.`;
-      return;
+    // Clear guidance line when rider is back on the route
+    if (guidanceLine) {
+      map.removeLayer(guidanceLine);
+      guidanceLine = null;
     }
 
     riderEtaBig.style.color = "";
