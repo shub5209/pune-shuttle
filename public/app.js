@@ -88,6 +88,14 @@ function timeAgo(iso) {
   return `${Math.floor(sec / 60)}m ago`;
 }
 
+function formatEta(minutes) {
+  if (minutes <= 0) return "Now";
+  if (minutes < 60) return `${minutes} min`;
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return m > 0 ? `${h}h ${m}m` : `${h}h`;
+}
+
 function setBadge(mode, source) {
   liveBadge.className = "pill";
   if (mode === "live") {
@@ -288,7 +296,7 @@ async function refreshRiderEta() {
       riderEtaBig.textContent = "Arriving now";
       riderEtaBig.className = "eta-big arriving";
     } else {
-      riderEtaBig.textContent = `~${data.etaMin} min`;
+      riderEtaBig.textContent = `~${formatEta(data.etaMin)}`;
       riderEtaBig.className = "eta-big";
     }
 
@@ -300,7 +308,7 @@ async function refreshRiderEta() {
     const nearestName = riderLocation.label || data.rider?.nearestStop?.name || "your location";
 
     riderEtaDesc.innerHTML = `Bus is currently <strong>${data.bus.headline}</strong> and will reach <strong>${nearestName}</strong> in <strong>${
-      data.etaMin === 0 ? "under a minute" : `~${data.etaMin} min`
+      data.etaMin === 0 ? "under a minute" : `~${formatEta(data.etaMin)}`
     }</strong>${turnaroundNote}.`;
   } catch (err) {
     console.warn("ETA lookup failed:", err);
@@ -328,9 +336,9 @@ function renderTimeline(stopEtas, current) {
       if (stop.status === "arrived") {
         etaHtml = `<div class="tl-min">At stop</div><div class="tl-km">Now</div>`;
       } else if (stop.status === "passed") {
-        etaHtml = `<div class="tl-min">Passed</div><div class="tl-km">~${stop.etaMin}m return</div>`;
+        etaHtml = `<div class="tl-min">Passed</div><div class="tl-km">~${formatEta(stop.etaMin)} return</div>`;
       } else {
-        etaHtml = `<div class="tl-min">~${stop.etaMin} min</div><div class="tl-km">${stop.distanceKm} km</div>`;
+        etaHtml = `<div class="tl-min">~${formatEta(stop.etaMin)}</div><div class="tl-km">${stop.distanceKm} km</div>`;
       }
 
       return `
@@ -442,11 +450,11 @@ function applyState(state) {
     .sort((a, b) => a.distanceKm - b.distanceKm)[0];
 
   if (current.waitingForGps || isOffRoute) {
-    hudNextEta.textContent = isOffRoute ? `${current.offRouteKm} km` : "—";
+    hudNextEta.textContent = isOffRoute ? `${Math.round(current.offRouteKm)} km` : "—";
   } else if ((stopEtas || []).some((s) => s.status === "arrived")) {
     hudNextEta.textContent = "Arrived";
   } else if (nextStop) {
-    hudNextEta.textContent = `~${nextStop.etaMin} min`;
+    hudNextEta.textContent = `~${formatEta(nextStop.etaMin)}`;
   } else {
     hudNextEta.textContent = "—";
   }
