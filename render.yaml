@@ -16,3 +16,5 @@ services:
         value: http://demo.traccar.org
       - key: TRACCAR_DEVICE_ID
         value: "96917609"
+      - key: MOCK_GPS
+        value: "false"
