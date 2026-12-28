@@ -340,10 +340,10 @@ function renderTimeline(stopEtas, current) {
     })
     .join("");
 
-  // Highlight active stop pin on map
+  // Highlight active stop pin on map (only when real/mock GPS is active)
   stopEtas.forEach((s) => {
     const el = document.getElementById(`pin-${s.id}`);
-    if (el) el.classList.toggle("active", s.status === "arrived");
+    if (el) el.classList.toggle("active", !current.waitingForGps && s.status === "arrived");
   });
 }
 
@@ -365,7 +365,13 @@ function applyState(state) {
   }
 
   if (busMarker) {
-    busMarker.setLatLng([current.lat, current.lng]);
+    if (current.waitingForGps) {
+      // Do NOT show a fake bus parked at Ambedkar Chowk while waiting for real GPS
+      busMarker.setOpacity(0);
+    } else {
+      busMarker.setOpacity(1);
+      busMarker.setLatLng([current.lat, current.lng]);
+    }
   }
 
   // IMPORTANT: If a real bus GPS update arrives outside the Pune route (e.g. Nashik),
